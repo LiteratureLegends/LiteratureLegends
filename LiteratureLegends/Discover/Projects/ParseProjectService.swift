@@ -83,7 +83,7 @@ final class ParseProjectService: ProjectService {
         return projects
     }
 
-    func createProject(name: String, ownerId: String, paper: Paper) async throws -> ResearchProject {
+    func createProject(name: String, ownerId: String, paper: Paper) async throws -> SavedPaperDestination {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { throw ProjectServiceError.unexpectedResponse }
         let request = try makeCreateRequest(name: trimmedName, ownerId: ownerId)
@@ -110,18 +110,28 @@ final class ParseProjectService: ProjectService {
             Self.logUnexpectedResponse(operation: "create project", data: data)
             throw ProjectServiceError.unexpectedResponse
         }
-        try await add(paper: paper, toProjectId: created.objectId, ownerId: ownerId)
-        return ResearchProject(id: created.objectId,
+        let paperId = try await add(paper: paper, toProjectId: created.objectId, ownerId: ownerId)
+        let project = ResearchProject(id: created.objectId,
                                name: trimmedName,
                                updatedAt: ProjectRecord.parseDate(created.createdAt),
                                ownerId: ownerId)
+        return SavedPaperDestination(project: project, paperId: paperId)
     }
 
-    func add(paper: Paper, to project: ResearchProject, ownerId: String) async throws {
-        try await add(paper: paper, toProjectId: project.id, ownerId: ownerId)
+    func add(paper: Paper, to project: ResearchProject, ownerId: String) async throws -> SavedPaperDestination {
+        let workspace = ParseProjectWorkspaceService(settings: settings, session: session, sessionToken: sessionToken)
+        let paperId: String
+        if let existing = try await workspace.savedPaper(paper, ownerId: ownerId, projectId: project.id) {
+            paperId = existing.paperId
+        } else {
+            paperId = try await add(paper: paper, toProjectId: project.id, ownerId: ownerId)
+        }
+        // On retry the existing membership above is reused even if just the activity update failed.
+        try await touchProject(project.id, ownerId: ownerId)
+        return SavedPaperDestination(project: project, paperId: paperId)
     }
 
-    private func add(paper: Paper, toProjectId projectId: String, ownerId: String) async throws {
+    private func add(paper: Paper, toProjectId projectId: String, ownerId: String) async throws -> String {
         let paperBody: [String: Any] = [
             "externalApiId": paper.externalApiId,
             "externalApiSource": paper.externalApiSource,
@@ -145,18 +155,19 @@ final class ParseProjectService: ProjectService {
             "addedAt": Self.parseDateValue(.now),
             "ACL": [ownerId: ["read": true, "write": true]],
         ])
+        return paperId
+    }
+
+    /// Updating a known field advances Parse's server-managed updatedAt on existing schemas.
+    func touchProject(_ id: String, ownerId: String) async throws {
+        let request = try writeRequest(className: "Project", objectId: id, body: ["ownerId": ownerId])
+        let (_, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ProjectServiceError.unexpectedResponse }
+        guard (200..<300).contains(http.statusCode) else { throw ProjectServiceError.server(statusCode: http.statusCode) }
     }
 
     private func createObject(className: String, body: [String: Any]) async throws -> String {
-        guard let settings else { throw ProjectServiceError.notConfigured }
-        guard let token = sessionToken(), !token.isEmpty else { throw ProjectServiceError.notLoggedIn }
-        var request = URLRequest(url: settings.baseURL.appendingPathComponent("classes/\(className)"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(settings.applicationID, forHTTPHeaderField: "X-Parse-Application-Id")
-        request.setValue(settings.restAPIKey, forHTTPHeaderField: "X-Parse-REST-API-Key")
-        request.setValue(token, forHTTPHeaderField: "X-Parse-Session-Token")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        let request = try writeRequest(className: className, body: body)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ProjectServiceError.unexpectedResponse }
         guard (200...299).contains(http.statusCode) else {
@@ -206,22 +217,25 @@ final class ParseProjectService: ProjectService {
     }
 
     func makeCreateRequest(name: String, ownerId: String) throws -> URLRequest {
+        try writeRequest(className: "Project", body: [
+            "name": name, "ownerId": ownerId, "ACL": [ownerId: ["read": true, "write": true]]
+        ])
+    }
+
+    private func writeRequest(className: String, objectId: String? = nil, body: [String: Any]) throws -> URLRequest {
         guard let settings else { throw ProjectServiceError.notConfigured }
         guard let token = sessionToken(), !token.isEmpty else { throw ProjectServiceError.notLoggedIn }
-
-        var request = URLRequest(url: settings.baseURL.appendingPathComponent("classes/Project"))
-        request.httpMethod = "POST"
+        var url = settings.baseURL.appendingPathComponent("classes/\(className)")
+        if let objectId { url.appendPathComponent(objectId) }
+        var request = URLRequest(url: url)
+        request.httpMethod = objectId == nil ? "POST" : "PUT"
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(settings.applicationID, forHTTPHeaderField: "X-Parse-Application-Id")
         request.setValue(settings.restAPIKey, forHTTPHeaderField: "X-Parse-REST-API-Key")
         request.setValue(token, forHTTPHeaderField: "X-Parse-Session-Token")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "name": name,
-            "ownerId": ownerId,
-            "ACL": [ownerId: ["read": true, "write": true]],
-        ], options: [.sortedKeys])
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         return request
     }
 

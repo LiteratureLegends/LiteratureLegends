@@ -11,17 +11,20 @@ import SwiftUI
 struct DiscoverView<Home: View>: View {
     @State private var viewModel: DiscoverViewModel
     @State private var isSearchPresented = false
+    @Binding private var focusSearch: Bool
     private let home: Home
     private let ownerId: String?
     private let projectService: (any ProjectService)?
 
     init(
         service: any PaperSearchService,
+        focusSearch: Binding<Bool> = .constant(false),
         ownerId: String? = nil,
         projectService: (any ProjectService)? = nil,
         @ViewBuilder home: () -> Home
     ) {
         _viewModel = State(initialValue: DiscoverViewModel(service: service))
+        _focusSearch = focusSearch
         self.ownerId = ownerId
         self.projectService = projectService
         self.home = home()
@@ -29,6 +32,7 @@ struct DiscoverView<Home: View>: View {
 
     init(viewModel: DiscoverViewModel, @ViewBuilder home: () -> Home) {
         _viewModel = State(initialValue: viewModel)
+        _focusSearch = .constant(false)
         self.ownerId = nil
         self.projectService = nil
         self.home = home()
@@ -42,13 +46,22 @@ struct DiscoverView<Home: View>: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .navigationTitle("Find your next idea")
+        .navigationDestination(for: Paper.self) { paper in
+            PaperDetailView(paper: paper, service: viewModel.service, ownerId: ownerId, projectService: projectService)
+        }
+        .navigationTitle("Search")
         .searchable(
             text: $viewModel.query,
             isPresented: $isSearchPresented,
             placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Papers, topics, authors, DOI…"
+            prompt: "Title, author, topic, or DOI"
         )
+        .task(id: focusSearch) {
+            if focusSearch {
+                isSearchPresented = true
+                focusSearch = false
+            }
+        }
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .onSubmit(of: .search) { viewModel.submit() }
@@ -105,6 +118,7 @@ struct DiscoverView<Home: View>: View {
                 if error.isRetryable {
                     Button("Retry") { viewModel.retry() }
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(ProfileTheme.onAccent)
                 }
             }
         }
@@ -114,14 +128,7 @@ struct DiscoverView<Home: View>: View {
         List {
             Section {
                 ForEach(viewModel.papers) { paper in
-                    NavigationLink {
-                        PaperDetailView(
-                            paper: paper,
-                            service: viewModel.service,
-                            ownerId: ownerId,
-                            projectService: projectService
-                        )
-                    } label: {
+                    NavigationLink(value: paper) {
                         PaperRowView(paper: paper)
                     }
                     .onAppear { viewModel.loadNextPageIfNeeded(currentPaper: paper) }
@@ -184,9 +191,9 @@ struct DiscoverView<Home: View>: View {
 struct DiscoverSearchPrompt: View {
     var body: some View {
         ContentUnavailableView(
-            "Search OpenAlex",
+            "Find a paper",
             systemImage: "magnifyingglass",
-            description: Text("Find papers by keyword, topic, author name, or DOI.")
+            description: Text("Search academic papers from OpenAlex.")
         )
     }
 }

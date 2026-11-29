@@ -2,17 +2,22 @@ import SwiftUI
 
 @main
 struct LiteratureLegendsApp: App {
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
+
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if UITestLaunch.isDiscover {
-                DiscoverUITestHarness()
-            } else {
+            Group {
+                #if DEBUG
+                if UITestLaunch.isDiscover {
+                    DiscoverUITestHarness()
+                } else {
+                    ContentView()
+                }
+                #else
                 ContentView()
+                #endif
             }
-            #else
-            ContentView()
-            #endif
+            .preferredColorScheme(appearance.colorScheme)
         }
     }
 }

@@ -49,7 +49,10 @@ final class ContinueResearchingViewModel {
     }
 
     private func performLoad() async {
-        state = .loading
+        switch state {
+        case .loaded, .empty: break
+        default: state = .loading
+        }
         do {
             let projects = try await service.recentProjects(ownerId: ownerId, limit: Self.projectLimit)
             state = projects.isEmpty ? .empty : .loaded(projects)

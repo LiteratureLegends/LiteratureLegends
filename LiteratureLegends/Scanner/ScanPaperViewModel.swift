@@ -61,13 +61,6 @@ final class ScanPaperViewModel {
         errorMessage = "Couldn't load that photo."
     }
 
-    func reset() {
-        result = nil
-        query = ""
-        lookup = .idle
-        errorMessage = nil
-    }
-
     func lookUp() async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { lookup = .noMatches; return }

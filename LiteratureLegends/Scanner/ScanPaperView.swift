@@ -87,7 +87,7 @@ struct ScanPaperView: View {
     private var captureCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("From page to perspective")
+                Text("Scan a paper")
                     .font(.headline)
                 Text("Scan the first page of a paper to identify it.")
                     .font(.subheadline)
@@ -96,13 +96,13 @@ struct ScanPaperView: View {
 
             if isScannerSupported {
                 Button {
-                    viewModel.reset()
                     isPresentingScanner = true
                 } label: {
                     Label(viewModel.result == nil ? "Scan paper" : "Scan another", systemImage: "viewfinder")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(ProfileTheme.onAccent)
                 .controlSize(.large)
             }
 

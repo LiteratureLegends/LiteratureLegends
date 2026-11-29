@@ -2,76 +2,92 @@
 //  DiscoverPageView.swift
 //  LiteratureLegends · Discover
 //
-//  Discover screen from images/Wireframe2.jpeg: "Find your next idea", search, the scan
-//  banner, and recent projects. AuthRootView supplies the navigation stack.
+//  Home resumes the latest project and provides shortcuts into search and scanning.
 //
 
 import SwiftUI
 
 struct DiscoverPageView: View {
     let user: AuthUser
-    private let searchService: (any PaperSearchService)?
-    private let projectService: any ProjectService
-    @State private var projects: ContinueResearchingViewModel
-
-    /// - Parameter searchService: nil when no OpenAlex key is configured (shows setup steps instead of search).
-    init(
-        user: AuthUser,
-        searchService: (any PaperSearchService)?,
-        projectService: any ProjectService
-    ) {
-        self.user = user
-        self.searchService = searchService
-        self.projectService = projectService
-        _projects = State(initialValue: ContinueResearchingViewModel(ownerId: user.id, service: projectService))
-    }
+    let searchService: (any PaperSearchService)?
+    let projectService: any ProjectService
+    let projects: ContinueResearchingViewModel
+    let findPaper: () -> Void
+    let allProjects: () -> Void
 
     var body: some View {
-        Group {
-            if let searchService {
-                DiscoverView(service: searchService, ownerId: user.id, projectService: projectService) { home }
-            } else {
-                // No OpenAlex key: keep the rest of the page usable and explain how to enable search.
-                home
-                    .navigationTitle("Find your next idea")
-            }
-        }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text("Find your next idea")
-                    .font(.system(.title2, design: .serif, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    ProfileView(user: user)
-                } label: {
-                    InitialsBadge(name: user.displayName)
-                }
-                .accessibilityLabel("Open profile")
-            }
-        }
-        .task { await projects.loadIfNeeded() }
-    }
-
-    private var home: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                if searchService == nil {
-                    MissingAPIKeyView()
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
+            VStack(alignment: .leading, spacing: 28) {
+                if case .loaded(let items) = projects.state, let recent = items.first {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Continue researching").font(.headline)
+                            Spacer()
+                            Button("All projects", action: allProjects)
+                                .font(.subheadline)
+                        }
+                        NavigationLink {
+                            ProjectWorkspaceView(project: recent)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 16) {
+                                Image(systemName: "folder").font(.title2).foregroundStyle(.tint)
+                                Text(recent.name)
+                                    .font(.system(.title, design: .serif, weight: .semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack {
+                                    if let date = recent.updatedAt {
+                                        Text("Updated \(date, format: .relative(presentation: .named))")
+                                            .font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "arrow.right").foregroundStyle(.tint)
+                                }
+                            }
+                            .padding(20)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(ProfileTheme.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 18))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                ScanBannerView(searchService: searchService, ownerId: user.id, projectService: projectService)
-                ContinueResearchingView(viewModel: projects)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Start researching")
+                        .font(.headline)
+                    VStack(spacing: 0) {
+                        Button(action: findPaper) {
+                            ResearchActionRow(title: firstVisit ? "Find your first paper" : "Find a paper",
+                                              detail: "Search by title, author, topic, or DOI.",
+                                              icon: "magnifyingglass")
+                        }
+                        .buttonStyle(.plain)
+                        Divider().padding(.leading, 60)
+                        ScanBannerView(searchService: searchService, ownerId: user.id, projectService: projectService)
+                    }
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                }
+                if case .error(let error) = projects.state {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(error.title).font(.headline)
+                        Text(error.message).font(.subheadline).foregroundStyle(.secondary)
+                        if error.isRetryable {
+                            Button("Retry") { Task { await projects.retry() } }
+                        }
+                    }
+                } else if case .loading = projects.state {
+                    ProgressView("Loading your projects…")
+                }
             }
-            .padding()
+            .padding(20)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .scrollDismissesKeyboard(.immediately)
-        .refreshable {
-            await projects.retry()
-        }
+        .modifier(TabChrome(title: "Home", user: user))
+        .task { await projects.retry() }
+        .refreshable { await projects.retry() }
+    }
+
+    private var firstVisit: Bool {
+        if case .empty = projects.state { return true }
+        return false
     }
 }
 
@@ -90,40 +106,4 @@ struct InitialsBadge: View {
             .frame(width: 32, height: 32)
             .background(Circle().strokeBorder(.tint, lineWidth: 1.5))
     }
-}
-
-private let previewUser = AuthUser(id: "preview-user", email: "ada@example.edu", name: "Ada Byron")
-
-#Preview("Home") {
-    NavigationStack {
-        DiscoverPageView(user: previewUser,
-                         searchService: MockPaperSearchService(),
-                         projectService: MockProjectService())
-    }
-    .environmentObject(AuthManager())
-}
-
-#Preview("No projects") {
-    NavigationStack {
-        DiscoverPageView(user: previewUser,
-                         searchService: MockPaperSearchService(),
-                         projectService: MockProjectService(behavior: .projects([])))
-    }
-    .environmentObject(AuthManager())
-}
-
-#Preview("Projects error") {
-    NavigationStack {
-        DiscoverPageView(user: previewUser,
-                         searchService: MockPaperSearchService(),
-                         projectService: MockProjectService(behavior: .failure(.server(statusCode: 500))))
-    }
-    .environmentObject(AuthManager())
-}
-
-#Preview("No OpenAlex key") {
-    NavigationStack {
-        DiscoverPageView(user: previewUser, searchService: nil, projectService: MockProjectService())
-    }
-    .environmentObject(AuthManager())
 }

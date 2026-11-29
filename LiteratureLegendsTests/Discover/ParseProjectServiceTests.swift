@@ -31,6 +31,33 @@ final class ParseProjectServiceTests: XCTestCase {
 
     private func json(_ string: String) -> Data { Data(string.utf8) }
 
+    func testLegacyConversationOnlyResumesWhenItsPaperIsUnambiguous() {
+        let paper = MockPaperSearchService.sample
+        let saved = StoredPaper(id: "p1", paper: paper)
+        let legacy = StoredConversation(id: "c1", paperId: nil, title: paper.title, updatedAt: nil)
+        let workspace = ProjectWorkspace(papers: [saved], conversations: [legacy])
+        XCTAssertEqual(workspace.paper(for: legacy), saved)
+        let duplicateTitle = ProjectWorkspace(papers: [saved, StoredPaper(id: "p2", paper: paper)], conversations: [legacy])
+        XCTAssertNil(duplicateTitle.paper(for: legacy))
+    }
+
+    func testResumedThreadAppendsToOriginalConversationAndTouchesItsProject() async throws {
+        MockURLProtocol.handler = MockURLProtocol.respond(data: json(#"{"objectId":"message","createdAt":"2026-11-01T00:00:00Z"}"#))
+        let project = ResearchProject(id: "thesis", name: "Thesis", updatedAt: nil, ownerId: "reader")
+        let store = ParseChatPersistenceService(destination: SavedPaperDestination(project: project, paperId: "paper"),
+                                                conversationId: "existing", settings: settings,
+                                                session: MockURLProtocol.makeSession(), sessionToken: { "test" })
+        let question = ChatMessage(role: .user, text: "Follow up")
+        let answer = ChatMessage(role: .assistant, text: "Answer")
+        try await store.saveTurn(userMessage: question, assistantMessage: answer, paperTitle: "Paper")
+        XCTAssertEqual(MockURLProtocol.requests.map { $0.url!.path }, [
+            "/classes/Message", "/classes/Message", "/classes/Conversation/existing", "/classes/Project/thesis"
+        ])
+        XCTAssertEqual(MockURLProtocol.requests.map(\.httpMethod), ["POST", "POST", "PUT", "PUT"])
+        try await store.saveTurn(userMessage: question, assistantMessage: answer, paperTitle: "Paper")
+        XCTAssertEqual(MockURLProtocol.requests.filter { $0.httpMethod == "POST" }.count, 2)
+    }
+
     // MARK: Request
 
     func testRequestQueriesOwnersProjectsNewestFirst() throws {

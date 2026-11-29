@@ -14,12 +14,20 @@ enum UITestLaunch {
 }
 
 struct DiscoverUITestHarness: View {
+    @State private var projects = MockProjectService(
+        behavior: .projects(ProcessInfo.processInfo.arguments.contains("-UITestEmptyProjects") ? [] : MockProjectService.samples),
+        delay: .zero
+    )
+
     var body: some View {
         AuthRootView(
             authService: DiscoverTestAuthService(),
             searchService: MockPaperSearchService(delay: .milliseconds(200)),
-            projectService: MockProjectService(delay: .zero)
+            projectService: projects
         )
+        .environment(\.workspaceService, projects)
+        .environment(\.paperChatService, MockChatService(delay: .zero))
+        .environment(\.chatLimiter, DailyQuestionLimiter(defaults: UserDefaults(suiteName: "DiscoverUITests.chat")!))
     }
 }
 

@@ -72,12 +72,30 @@ final class ParseProjectWorkspaceService: ProjectWorkspaceServicing {
             // configurations deny find access until conversation data exists.
             return []
         }
+        let conversationIds = records.map(\.objectId)
+        let messageRecords: [MessageRecord] = conversationIds.isEmpty ? [] : try await get(
+            className: "Message",
+            where: [
+                "conversationId": ["$in": conversationIds],
+                "role": ChatMessage.Role.user.rawValue,
+            ],
+            order: "sequenceNumber"
+        )
+        let firstQuestionsByConversation = messageRecords.reduce(into: [String: String]()) { questions, message in
+            guard let conversationId = message.conversationId,
+                  questions[conversationId] == nil else { return }
+            let question = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !question.isEmpty {
+                questions[conversationId] = question
+            }
+        }
+
         return records.map {
-            StoredConversation(
+            let savedTitle = $0.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return StoredConversation(
                 id: $0.objectId,
-                title: $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "Untitled conversation"
-                    : $0.title,
+                title: firstQuestionsByConversation[$0.objectId]
+                    ?? (savedTitle.isEmpty ? "Untitled conversation" : savedTitle),
                 updatedAt: $0.updatedAt.flatMap(Self.parseDate)
             )
         }
@@ -183,6 +201,7 @@ private struct ConversationRecord: Decodable {
 }
 
 private struct MessageRecord: Decodable {
+    let conversationId: String?
     let role: String
     let content: String
 }

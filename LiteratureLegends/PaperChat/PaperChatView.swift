@@ -14,6 +14,7 @@ struct PaperChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var typingMessageID: UUID?
     @State private var revealedText = AttributedString()
+    @State private var followReply = true
 
     init(
         paper: Paper,
@@ -49,11 +50,18 @@ struct PaperChatView: View {
                         }
                     }
                     .padding()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                        if followReply, let typingMessageID {
+                            proxy.scrollTo(typingMessageID, anchor: .bottom)
+                        }
+                    }
                 }
+                .simultaneousGesture(DragGesture().onChanged { _ in followReply = false })
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: viewModel.messages.count) { previous, current in
                     typingMessageID = nil
                     if current > previous {
+                        followReply = true
                         if !reduceMotion, let reply = viewModel.messages.last, reply.role == .assistant {
                             revealedText = AttributedString()
                             typingMessageID = reply.id

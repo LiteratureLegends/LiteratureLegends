@@ -35,7 +35,7 @@ In this section, we document high-level user stories that are required and optio
 
 - [X] User can register an account, login, view personal workspace stats ( saved papers, scans count, active projects), and logout.
 - [X] User can query academic papers by keywords, topic, author name, or DOI cia external open API e.g., OpenAlex / Semantic Scholar).
-- [ ] User can point the camera at a physical printed paper or screen to scan text, extract titles/DOIs, or capture specific paragraphs using Apple VisionKit.
+- [x] User can point the camera at a physical printed paper or screen to scan text, extract titles/DOIs, or capture specific paragraphs using Apple VisionKit.
 - [X] User can inspect verified paper details, including title, authors, publication, venue, citation counts, and extracted raw text.
 - [X] User can ask specific questions about the scanned/selected document and receive responses that cite traceable sources.
 - [X] User can create named project folders and save papers or scans directly into them.
@@ -88,7 +88,7 @@ In this section, we document all granular level user stories based on the screen
 * Required User Feature: User has a list of projects they have created, or that have been shared with them.
 * Required User Feature: User can create a new project on demand.
 * Required User Feature: User can logout.
-- [ ] **Camera/Scanner**
+- [x] **Camera/Scanner**
 * Required User Feature: User can allow the application to have access to the camera interface.
 * Required User Feature: User can take a picture of a document.
 * Required User Feature: User can add the document to their existing project.

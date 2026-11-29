@@ -24,11 +24,16 @@ struct ResearchProject: Identifiable, Hashable, Sendable {
     }
 }
 
+struct SavedPaperDestination: Hashable, Sendable {
+    let project: ResearchProject
+    let paperId: String
+}
+
 protocol ProjectService: Sendable {
     /// The user's projects, most recently updated first.
     func recentProjects(ownerId: String, limit: Int) async throws -> [ResearchProject]
-    func createProject(name: String, ownerId: String, paper: Paper) async throws -> ResearchProject
-    func add(paper: Paper, to project: ResearchProject, ownerId: String) async throws
+    func createProject(name: String, ownerId: String, paper: Paper) async throws -> SavedPaperDestination
+    func add(paper: Paper, to project: ResearchProject, ownerId: String) async throws -> SavedPaperDestination
 }
 
 enum ProjectServiceError: Error, Equatable, Sendable {

@@ -4,6 +4,7 @@ import SwiftUI
 
 struct StoredConversation: Identifiable, Equatable, Sendable {
     let id: String
+    let paperId: String?
     let title: String
     let updatedAt: Date?
 }
@@ -16,11 +17,33 @@ struct StoredPaper: Identifiable, Equatable, Sendable {
 struct ProjectWorkspace: Equatable, Sendable {
     let papers: [StoredPaper]
     let conversations: [StoredConversation]
+
+    func paper(for thread: StoredConversation) -> StoredPaper? {
+        if let id = thread.paperId { return papers.first { $0.id == id } }
+        // Older transcripts may only carry the paper title. Never guess between multiple matches.
+        let matches = papers.filter { $0.paper.title == thread.title }
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
+struct ConversationHistory: Sendable {
+    var messages: [ChatMessage] = []
+    var nextSequenceNumber = 0
 }
 
 protocol ProjectWorkspaceServicing: Sendable {
+    func savedPaper(_ paper: Paper, ownerId: String, projectId: String?) async throws -> SavedPaperDestination?
+    func conversations(projectId: String, paperId: String?) async throws -> [StoredConversation]
+    func persistence(for destination: SavedPaperDestination, conversationId: String?, nextSequenceNumber: Int) -> any ChatPersisting
     func workspace(projectId: String) async throws -> ProjectWorkspace
-    func messages(conversationId: String) async throws -> [ChatMessage]
+    func history(conversationId: String) async throws -> ConversationHistory
+}
+
+extension EnvironmentValues {
+    @Entry var workspaceService: any ProjectWorkspaceServicing = ParseProjectWorkspaceService()
+    @Entry var chatLimiter: DailyQuestionLimiter? = nil
+    @Entry var paperChatService: any ChatService = GeminiChatService()
+    @Entry var paperLookupService: (any PaperSearchService)? = nil
 }
 
 final class ParseProjectWorkspaceService: ProjectWorkspaceServicing {
@@ -38,36 +61,69 @@ final class ParseProjectWorkspaceService: ProjectWorkspaceServicing {
         self.sessionToken = sessionToken
     }
 
+    func persistence(for destination: SavedPaperDestination, conversationId: String?, nextSequenceNumber: Int) -> any ChatPersisting {
+        ParseChatPersistenceService(destination: destination, conversationId: conversationId, nextSequenceNumber: nextSequenceNumber, settings: settings,
+                                    session: session, sessionToken: sessionToken)
+    }
+
+    func savedPaper(_ paper: Paper, ownerId: String, projectId: String?) async throws -> SavedPaperDestination? {
+        let paperQuery: [String: Any] = [
+            "className": "Paper", "where": ["externalApiId": paper.externalApiId, "externalApiSource": paper.externalApiSource]
+        ]
+        var projectFilter: [String: String] = ["ownerId": ownerId]
+        if let projectId { projectFilter["objectId"] = projectId }
+        let projectQuery: [String: Any] = ["className": "Project", "where": projectFilter]
+        let filter: [String: Any] = [
+            "paperId": ["$select": ["query": paperQuery, "key": "objectId"]],
+            "projectId": ["$select": ["query": projectQuery, "key": "objectId"]]
+        ]
+        do {
+            let items: [ProjectItemRecord] = try await get(className: "ProjectItem", where: filter, order: "-addedAt", limit: 1)
+            guard let item = items.first, let paperId = item.paperId, let id = item.projectId else { return nil }
+            let projects: [WorkspaceProjectRecord] = try await get(className: "Project", where: ["objectId": id, "ownerId": ownerId], order: nil, limit: 1)
+            guard let record = projects.first else { return nil }
+            let project = ResearchProject(id: id, name: record.name ?? "Untitled project",
+                                          updatedAt: record.updatedAt.flatMap(Self.parseDate), ownerId: ownerId)
+            return SavedPaperDestination(project: project, paperId: paperId)
+        } catch ProjectServiceError.backend(code: 101, message: _) {
+            return nil
+        }
+    }
+
     func workspace(projectId: String) async throws -> ProjectWorkspace {
-        async let conversations = fetchConversations(projectId: projectId)
+        async let conversations = conversations(projectId: projectId, paperId: nil)
         async let papers = fetchPapers(projectId: projectId)
         return try await ProjectWorkspace(papers: papers, conversations: conversations)
     }
 
-    func messages(conversationId: String) async throws -> [ChatMessage] {
+    func history(conversationId: String) async throws -> ConversationHistory {
         let records: [MessageRecord] = try await get(
             className: "Message",
             where: ["conversationId": conversationId],
-            order: "sequenceNumber"
+            order: "createdAt,sequenceNumber,objectId"
         )
-        return records.compactMap { record in
+        let messages: [ChatMessage] = records.compactMap { record in
             guard let role = ChatMessage.Role(rawValue: record.role) else { return nil }
             return ChatMessage(role: role, text: record.content)
         }
+        let lastSequence = records.compactMap(\.sequenceNumber).max() ?? -1
+        return ConversationHistory(messages: messages, nextSequenceNumber: max(lastSequence + 1, records.count))
     }
 
-    private func fetchConversations(projectId: String) async throws -> [StoredConversation] {
+    func conversations(projectId: String, paperId: String?) async throws -> [StoredConversation] {
+        var filter = ["projectId": projectId]
+        if let paperId { filter["paperId"] = paperId }
         let records: [ConversationRecord]
         do {
             records = try await get(
                 className: "Conversation",
-                where: ["projectId": projectId],
+                where: filter,
                 order: "-updatedAt"
             )
         } catch ProjectServiceError.backend(code: 101, message: _) {
             // Parse reports a missing class until its first object is created.
             return []
-        } catch ProjectServiceError.backend(code: 119, message: _) {
+        } catch ProjectServiceError.backend(code: 119, message: _) where paperId == nil {
             // Conversations are optional on the project page. Some Back4App
             // configurations deny find access until conversation data exists.
             return []
@@ -75,6 +131,7 @@ final class ParseProjectWorkspaceService: ProjectWorkspaceServicing {
         return records.map {
             StoredConversation(
                 id: $0.objectId,
+                paperId: $0.paperId,
                 title: $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? "Untitled conversation"
                     : $0.title,
@@ -105,7 +162,8 @@ final class ParseProjectWorkspaceService: ProjectWorkspaceServicing {
     private func get<Record: Decodable>(
         className: String,
         where whereObject: [String: Any],
-        order: String?
+        order: String?,
+        limit: Int = .max
     ) async throws -> [Record] {
         guard let settings else { throw ProjectServiceError.notConfigured }
         guard let token = sessionToken(), !token.isEmpty else { throw ProjectServiceError.notLoggedIn }
@@ -116,7 +174,7 @@ final class ParseProjectWorkspaceService: ProjectWorkspaceServicing {
         )
         var queryItems = [
             URLQueryItem(name: "where", value: String(decoding: whereData, as: UTF8.self)),
-            URLQueryItem(name: "limit", value: "1000"),
+            URLQueryItem(name: "limit", value: String(min(limit, 1000))),
         ]
         if let order {
             queryItems.append(URLQueryItem(name: "order", value: order))
@@ -129,6 +187,19 @@ final class ParseProjectWorkspaceService: ProjectWorkspaceServicing {
         request.setValue(settings.applicationID, forHTTPHeaderField: "X-Parse-Application-Id")
         request.setValue(settings.restAPIKey, forHTTPHeaderField: "X-Parse-REST-API-Key")
         request.setValue(token, forHTTPHeaderField: "X-Parse-Session-Token")
+        var results: [Record] = []
+        while results.count < limit {
+            var page = request
+            components?.queryItems = queryItems + [URLQueryItem(name: "skip", value: String(results.count))]
+            page.url = components?.url
+            let batch: [Record] = try await fetchPage(page, className: className)
+            results.append(contentsOf: batch)
+            if batch.count < min(limit, 1000) { break }
+        }
+        return Array(results.prefix(limit))
+    }
+
+    private func fetchPage<Record: Decodable>(_ request: URLRequest, className: String) async throws -> [Record] {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ProjectServiceError.unexpectedResponse }
         guard (200...299).contains(http.statusCode) else {
@@ -172,17 +243,25 @@ private struct WorkspaceParseError: Decodable {
     let error: String
 }
 
+private struct WorkspaceProjectRecord: Decodable {
+    let name: String?
+    let updatedAt: String?
+}
+
 private struct ProjectItemRecord: Decodable {
+    let projectId: String?
     let paperId: String?
 }
 
 private struct ConversationRecord: Decodable {
+    let paperId: String?
     let objectId: String
     let title: String
     let updatedAt: String?
 }
 
 private struct MessageRecord: Decodable {
+    let sequenceNumber: Int?
     let role: String
     let content: String
 }
@@ -229,60 +308,34 @@ private struct ParseDateValue: Decodable {
     }
 }
 
-@MainActor
-@Observable
-private final class ProjectWorkspaceViewModel {
-    enum State {
-        case loading
-        case loaded(ProjectWorkspace)
-        case failed(ProjectServiceError)
-    }
-
-    private(set) var state: State = .loading
-    private let projectId: String
-    private let service: any ProjectWorkspaceServicing
-
-    init(projectId: String, service: any ProjectWorkspaceServicing) {
-        self.projectId = projectId
-        self.service = service
-    }
-
-    func load() async {
-        state = .loading
-        do {
-            state = .loaded(try await service.workspace(projectId: projectId))
-        } catch {
-            state = .failed(ProjectServiceError(error))
-        }
-    }
-}
-
 struct ProjectWorkspaceView: View {
     let project: ResearchProject
-    @State private var viewModel: ProjectWorkspaceViewModel
+    @Environment(\.workspaceService) private var service
+    @Environment(\.paperLookupService) private var searchService
+    @State private var workspace: ProjectWorkspace?
+    @State private var error: ProjectServiceError?
 
-    init(
-        project: ResearchProject,
-        service: any ProjectWorkspaceServicing = ParseProjectWorkspaceService()
-    ) {
-        self.project = project
-        _viewModel = State(initialValue: ProjectWorkspaceViewModel(projectId: project.id, service: service))
+    private func load() async {
+        do {
+            workspace = try await service.workspace(projectId: project.id)
+            error = nil
+        } catch is CancellationError {
+        } catch {
+            self.error = ProjectServiceError(error)
+        }
     }
 
     var body: some View {
         Group {
-            switch viewModel.state {
-            case .loading:
-                ProgressView("Loading project…")
-            case .failed(let error):
+            if let error {
                 ContentUnavailableView {
                     Label(error.title, systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(error.message)
                 } actions: {
-                    Button("Retry") { Task { await viewModel.load() } }
+                    Button("Retry") { Task { await load() } }
                 }
-            case .loaded(let workspace):
+            } else if let workspace {
                 List {
                     Section("Papers") {
                         if workspace.papers.isEmpty {
@@ -291,13 +344,10 @@ struct ProjectWorkspaceView: View {
                         } else {
                             ForEach(workspace.papers) { storedPaper in
                                 NavigationLink {
-                                    PaperChatView(
-                                        paper: storedPaper.paper,
-                                        persistence: ParseChatPersistenceService(
-                                            projectId: project.id,
-                                            paperId: storedPaper.id,
-                                            ownerId: project.ownerId
-                                        )
+                                    PaperDetailView(
+                                        paper: storedPaper.paper, service: searchService,
+                                        savedDestination: SavedPaperDestination(project: project, paperId: storedPaper.id),
+                                        knownConversation: workspace.conversations.first { workspace.paper(for: $0)?.id == storedPaper.id }
                                     )
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -318,7 +368,13 @@ struct ProjectWorkspaceView: View {
                         } else {
                             ForEach(workspace.conversations) { conversation in
                                 NavigationLink {
-                                    StoredConversationView(conversation: conversation)
+                                    if let paper = workspace.paper(for: conversation) {
+                                        ProjectConversationView(paper: paper.paper,
+                                            destination: SavedPaperDestination(project: project, paperId: paper.id),
+                                            conversation: conversation)
+                                    } else {
+                                        StoredConversationView(conversation: conversation)
+                                    }
                                 } label: {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(conversation.title)
@@ -333,12 +389,14 @@ struct ProjectWorkspaceView: View {
                         }
                     }
                 }
-                .refreshable { await viewModel.load() }
+                .refreshable { await load() }
+            } else {
+                ProgressView("Loading project…")
             }
         }
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task { await viewModel.load() }
+        .task { await load() }
     }
 }
 
@@ -346,10 +404,14 @@ private struct StoredConversationView: View {
     let conversation: StoredConversation
     @State private var messages: [ChatMessage]?
     @State private var error: ProjectServiceError?
-    private let service: any ProjectWorkspaceServicing = ParseProjectWorkspaceService()
+    @Environment(\.workspaceService) private var service
 
     var body: some View {
         ScrollView {
+            Text("The original paper is unavailable. You can still read this conversation.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal)
             if let messages {
                 if messages.isEmpty {
                     ContentUnavailableView("No messages", systemImage: "bubble.left.and.bubble.right")
@@ -375,7 +437,7 @@ private struct StoredConversationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             do {
-                messages = try await service.messages(conversationId: conversation.id)
+                messages = try await service.history(conversationId: conversation.id).messages
             } catch {
                 self.error = ProjectServiceError(error)
             }

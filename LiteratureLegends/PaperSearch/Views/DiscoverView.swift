@@ -118,6 +118,7 @@ struct DiscoverView<Home: View>: View {
                 if error.isRetryable {
                     Button("Retry") { viewModel.retry() }
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(ProfileTheme.onAccent)
                 }
             }
         }

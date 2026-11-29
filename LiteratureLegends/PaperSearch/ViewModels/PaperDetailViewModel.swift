@@ -14,13 +14,13 @@ final class PaperDetailViewModel {
     /// Set when fetching the full record failed; the summary from the search result stays visible.
     private(set) var detailError: PaperSearchError?
 
-    private let service: any PaperSearchService
+    private let service: (any PaperSearchService)?
     private var hasLoadedDetails = false
 
     /// List results can include at most 100 authors; the single-work endpoint returns them all.
     static let listAuthorLimit = 100
 
-    init(paper: Paper, service: any PaperSearchService) {
+    init(paper: Paper, service: (any PaperSearchService)?) {
         self.paper = paper
         self.service = service
     }
@@ -46,6 +46,7 @@ final class PaperDetailViewModel {
     }
 
     private func loadDetails() async {
+        guard let service else { return }
         isLoadingDetails = true
         detailError = nil
         defer { isLoadingDetails = false }

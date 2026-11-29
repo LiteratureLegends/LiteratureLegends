@@ -6,51 +6,27 @@ protocol ChatPersisting: Sendable {
 }
 
 actor ParseChatPersistenceService: ChatPersisting {
-    private var projectId: String?
-    private var unlinkedProjectId: String?
-    private var paperId: String?
-    private let ownerId: String
-    private let paperToCreate: Paper?
+    private let destination: SavedPaperDestination
     private let settings: ParseRESTSettings?
     private let session: URLSession
     private let sessionToken: @Sendable () -> String?
 
     private var conversationId: String?
-    private var nextSequenceNumber = 0
+    private var nextSequenceNumber: Int
     private var savedMessageIDs: Set<UUID> = []
     private let conversationRequestID = UUID()
-    private let projectRequestID = UUID()
-    private let paperRequestID = UUID()
-    private let itemRequestID = UUID()
 
     init(
-        projectId: String,
-        paperId: String,
-        ownerId: String,
+        destination: SavedPaperDestination,
+        conversationId: String? = nil,
+        nextSequenceNumber: Int = 0,
         settings: ParseRESTSettings? = .fromParseConfiguration(),
         session: URLSession = .shared,
         sessionToken: @escaping @Sendable () -> String? = { KeychainSessionStore().read() }
     ) {
-        self.projectId = projectId
-        self.paperId = paperId
-        self.ownerId = ownerId
-        self.paperToCreate = nil
-        self.settings = settings
-        self.session = session
-        self.sessionToken = sessionToken
-    }
-
-    init(
-        paper: Paper,
-        ownerId: String,
-        settings: ParseRESTSettings? = .fromParseConfiguration(),
-        session: URLSession = .shared,
-        sessionToken: @escaping @Sendable () -> String? = { KeychainSessionStore().read() }
-    ) {
-        self.projectId = nil
-        self.paperId = nil
-        self.ownerId = ownerId
-        self.paperToCreate = paper
+        self.destination = destination
+        self.conversationId = conversationId
+        self.nextSequenceNumber = nextSequenceNumber
         self.settings = settings
         self.session = session
         self.sessionToken = sessionToken
@@ -58,14 +34,9 @@ actor ParseChatPersistenceService: ChatPersisting {
 
     func prepare(paperTitle: String) async throws {
         guard conversationId == nil else { return }
-        let resolvedPaperId = try await resolvePaperId()
-        let resolvedProjectId = try await resolveProjectId(
-            paperId: resolvedPaperId,
-            paperTitle: paperTitle
-        )
         let body: [String: Any] = [
-            "projectId": resolvedProjectId,
-            "paperId": resolvedPaperId,
+            "projectId": destination.project.id,
+            "paperId": destination.paperId,
             "title": paperTitle,
             "ACL": ownerACL,
         ]
@@ -79,62 +50,12 @@ actor ParseChatPersistenceService: ChatPersisting {
         try await saveMessage(userMessage, conversationId: conversationId)
         try await saveMessage(assistantMessage, conversationId: conversationId)
         try await touchConversation(conversationId, title: paperTitle)
-    }
-
-    private func resolvePaperId() async throws -> String {
-        if let paperId { return paperId }
-        guard let paper = paperToCreate else { throw ProjectServiceError.unexpectedResponse }
-        let body: [String: Any] = [
-            "externalApiId": paper.externalApiId,
-            "externalApiSource": paper.externalApiSource,
-            "title": paper.title,
-            "authors": paper.authors,
-            "doi": paper.doi as Any? ?? NSNull(),
-            "publicationDate": paper.publicationDate.map(Self.parseDateValue) as Any? ?? NSNull(),
-            "publicationYear": paper.publicationYear as Any? ?? NSNull(),
-            "venue": paper.venue as Any? ?? NSNull(),
-            "abstract": paper.abstract as Any? ?? NSNull(),
-            "citationCount": paper.citationCount as Any? ?? NSNull(),
-            "sourceUrl": paper.sourceUrl,
-            "retrievedAt": Self.parseDateValue(paper.retrievedAt),
-            "ACL": ownerACL,
-        ]
-        let createdPaperId = try await create(className: "Paper", body: body, requestID: paperRequestID)
-        paperId = createdPaperId
-        return createdPaperId
-    }
-
-    private func resolveProjectId(paperId: String, paperTitle: String) async throws -> String {
-        if let projectId { return projectId }
-
-        if unlinkedProjectId == nil {
-            unlinkedProjectId = try await create(
-                className: "Project",
-                body: ["name": paperTitle, "ownerId": ownerId, "ACL": ownerACL],
-                requestID: projectRequestID
-            )
-        }
-        guard let createdProjectId = unlinkedProjectId else { throw ProjectServiceError.unexpectedResponse }
-        _ = try await create(
-            className: "ProjectItem",
-            body: [
-                "projectId": createdProjectId,
-                "paperId": paperId,
-                "addedAt": Self.parseDateValue(.now),
-                "ACL": ownerACL,
-            ], requestID: itemRequestID
-        )
-        unlinkedProjectId = nil
-        projectId = createdProjectId
-        return createdProjectId
-    }
-
-    private static func parseDateValue(_ date: Date) -> [String: String] {
-        ["__type": "Date", "iso": date.ISO8601Format(.iso8601(timeZone: .gmt))]
+        try await ParseProjectService(settings: settings, session: session, sessionToken: sessionToken)
+            .touchProject(destination.project.id, ownerId: destination.project.ownerId)
     }
 
     private var ownerACL: [String: [String: Bool]] {
-        [ownerId: ["read": true, "write": true]]
+        [destination.project.ownerId: ["read": true, "write": true]]
     }
 
     private func saveMessage(_ message: ChatMessage, conversationId: String) async throws {
@@ -174,7 +95,7 @@ actor ParseChatPersistenceService: ChatPersisting {
             className: "Conversation",
             method: "PUT",
             objectId: objectId,
-            body: ["title": title]
+            body: ["title": title, "paperId": destination.paperId]
         )
         _ = try await perform(request, operation: "update Conversation")
     }

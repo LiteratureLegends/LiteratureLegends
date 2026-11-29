@@ -17,6 +17,7 @@ struct ContinueResearchingView: View {
                 } actions: {
                     Button("Find your first paper", action: findPaper)
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(ProfileTheme.onAccent)
                 }
             case .loaded(let projects):
                 List {
@@ -52,6 +53,7 @@ struct ContinueResearchingView: View {
             }
         }
         .navigationDestination(for: ResearchProject.self) { ProjectWorkspaceView(project: $0) }
+        .task { await viewModel.retry() }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .systemGroupedBackground))
     }

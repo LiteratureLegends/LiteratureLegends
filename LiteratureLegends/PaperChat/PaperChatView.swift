@@ -10,6 +10,8 @@ import SwiftUI
 
 struct PaperChatView: View {
     @State private var viewModel: PaperChatViewModel
+    private let projectName: String?
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @FocusState private var isInputFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var typingMessageID: UUID?
@@ -21,6 +23,7 @@ struct PaperChatView: View {
         service: any ChatService = GeminiChatService(),
         persistence: (any ChatPersisting)? = nil
     ) {
+        projectName = nil
         _viewModel = State(
             initialValue: PaperChatViewModel(
                 paper: paper,
@@ -30,7 +33,8 @@ struct PaperChatView: View {
         )
     }
 
-    init(viewModel: PaperChatViewModel) {
+    init(viewModel: PaperChatViewModel, projectName: String? = nil) {
+        self.projectName = projectName
         _viewModel = State(initialValue: viewModel)
     }
 
@@ -44,12 +48,20 @@ struct PaperChatView: View {
                             MessageBubble(message: message,
                                           revealedText: message.id == typingMessageID ? revealedText : nil)
                                 .id(message.id)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                                    if followReply, typingMessageID == message.id {
+                                        proxy.scrollTo(message.id, anchor: .top)
+                                    }
+                                }
                         }
                         if viewModel.isSending {
                             ThinkingBubble().id("thinking")
                         }
                     }
                     .padding()
+                }
+                .onAppear {
+                    if let last = viewModel.messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
                 .simultaneousGesture(DragGesture().onChanged { _ in followReply = false })
                 .scrollDismissesKeyboard(.interactively)
@@ -74,12 +86,22 @@ struct PaperChatView: View {
                             scrollToBottom(proxy)
                         }
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(ProfileTheme.onAccent)
                         .padding(8)
                     }
                 }
             }
 
             Divider()
+            if let projectName {
+                Label(projectName, systemImage: "folder")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                    .accessibilityLabel("Project: \(projectName)")
+            }
             sourceFooter
             inputBar
         }
@@ -184,11 +206,14 @@ struct PaperChatView: View {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Ask about this…", text: $viewModel.draft, axis: .vertical)
-                    .lineLimit(1...5)
+                    .lineLimit(1...(verticalSizeClass == .compact ? 3 : 7))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .accessibilityIdentifier("chatComposer")
                     .focused($isInputFocused)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 18))
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                     .disabled(!viewModel.isConfigured || viewModel.hasReachedDailyLimit)
 
                 Button {
@@ -220,6 +245,61 @@ struct PaperChatView: View {
     }
 }
 
+/// Opens the chosen thread, or the most recent thread belonging to this saved paper.
+struct ProjectConversationView: View {
+    let paper: Paper
+    let destination: SavedPaperDestination
+    var conversation: StoredConversation?
+    @Environment(\.workspaceService) private var workspace
+    @Environment(\.paperChatService) private var chatService
+    @Environment(\.chatLimiter) private var limiter
+    @State private var model: PaperChatViewModel?
+    @State private var error: ProjectServiceError?
+
+    var body: some View {
+        Group {
+            if let model {
+                PaperChatView(viewModel: model, projectName: destination.project.name)
+            } else if let error {
+                ContentUnavailableView {
+                    Label("Couldn’t open conversation", systemImage: "bubble.left")
+                } description: {
+                    Text(error.message)
+                } actions: {
+                    Button("Retry") { Task { await openThread() } }
+                    if case .backend(code: 119, message: _) = error, conversation == nil {
+                        Button("Start a new conversation") { start(history: ConversationHistory(), thread: nil) }
+                    }
+                }
+            } else {
+                ProgressView("Opening conversation…")
+            }
+        }
+        .task { if model == nil { await openThread() } }
+    }
+
+    private func openThread() async {
+        error = nil
+        do {
+            var thread = conversation
+            if thread == nil {
+                thread = try await workspace.conversations(projectId: destination.project.id, paperId: destination.paperId).first
+            }
+            var history = ConversationHistory()
+            if let thread { history = try await workspace.history(conversationId: thread.id) }
+            start(history: history, thread: thread)
+        } catch is CancellationError {
+        } catch {
+            self.error = ProjectServiceError(error)
+        }
+    }
+
+    private func start(history: ConversationHistory, thread: StoredConversation?) {
+        let store = workspace.persistence(for: destination, conversationId: thread?.id, nextSequenceNumber: history.nextSequenceNumber)
+        model = PaperChatViewModel(paper: paper, service: chatService, limiter: limiter, history: history.messages, persistence: store)
+    }
+}
+
 struct MessageBubble: View {
     let message: ChatMessage
     let revealedText: AttributedString?
@@ -229,18 +309,13 @@ struct MessageBubble: View {
     var body: some View {
         HStack {
             if isUser { Spacer(minLength: 40) }
-            ZStack(alignment: .topLeading) {
-                // Reserve the completed reply's size so the bubble doesn't reflow while text is revealed.
-                Text(Self.render(message.text))
-                    .hidden()
-                Text(revealedText ?? Self.render(message.text))
-                    .textSelection(.enabled)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .foregroundStyle(isUser ? ProfileTheme.onAccent : Color.primary)
-            .background(isUser ? AnyShapeStyle(.tint) : AnyShapeStyle(.background.secondary),
-                        in: RoundedRectangle(cornerRadius: 18))
+            Text(revealedText ?? Self.render(message.text))
+                .textSelection(.enabled)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .foregroundStyle(isUser ? ProfileTheme.onAccent : Color.primary)
+                .background(isUser ? AnyShapeStyle(.tint) : AnyShapeStyle(.background.secondary),
+                            in: RoundedRectangle(cornerRadius: 18))
             if !isUser { Spacer(minLength: 40) }
         }
         .accessibilityElement(children: .combine)

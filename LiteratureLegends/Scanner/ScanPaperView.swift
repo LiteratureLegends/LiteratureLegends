@@ -102,6 +102,7 @@ struct ScanPaperView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .foregroundStyle(ProfileTheme.onAccent)
                 .controlSize(.large)
             }
 

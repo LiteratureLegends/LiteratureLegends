@@ -12,17 +12,28 @@ struct PaperDetailView: View {
     @State private var viewModel: PaperDetailViewModel
     @Environment(ContinueResearchingViewModel.self) private var projects: ContinueResearchingViewModel?
     @State private var isAddingToProject = false
-    @State private var addedProjectName: String?
+    @Environment(\.workspaceService) private var workspace
+    @State private var destination: SavedPaperDestination?
+    @State private var existingConversation: StoredConversation?
+    @State private var openChatAfterSaving = false
+    @State private var didSaveForChat = false
+    @State private var showingChat = false
+    private let openedFromProject: Bool
     private let ownerId: String?
     private let projectService: (any ProjectService)?
 
     init(
         paper: Paper,
-        service: any PaperSearchService,
+        service: (any PaperSearchService)?,
         ownerId: String? = nil,
-        projectService: (any ProjectService)? = nil
+        projectService: (any ProjectService)? = nil,
+        savedDestination: SavedPaperDestination? = nil,
+        knownConversation: StoredConversation? = nil
     ) {
         _viewModel = State(initialValue: PaperDetailViewModel(paper: paper, service: service))
+        _destination = State(initialValue: savedDestination)
+        _existingConversation = State(initialValue: knownConversation)
+        openedFromProject = savedDestination != nil
         self.ownerId = ownerId
         self.projectService = projectService
     }
@@ -37,17 +48,17 @@ struct PaperDetailView: View {
                     .textSelection(.enabled)
 
                 authorsSection
-                metadataSection
-                abstractSection
                 projectSection
                 askSection
+                metadataSection
+                abstractSection
 
                 if let url = paper.openURL {
                     Link(destination: url) {
                         Label("Open source", systemImage: "safari")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.large)
                 }
             }
@@ -56,15 +67,40 @@ struct PaperDetailView: View {
         }
         .navigationTitle("Paper")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await viewModel.loadDetailsIfNeeded() }
-        .sheet(isPresented: $isAddingToProject) {
+        .task {
+            async let details: Void = viewModel.loadDetailsIfNeeded()
+            if destination == nil, let ownerId {
+                let previous = try? await workspace.savedPaper(paper, ownerId: ownerId, projectId: nil)
+                if destination == nil { destination = previous }
+            }
+            if let destination,
+               let latest = try? await workspace.conversations(projectId: destination.project.id, paperId: destination.paperId).first {
+                existingConversation = latest
+            }
+            await details
+        }
+        .navigationDestination(isPresented: $showingChat) {
+            if let destination {
+                ProjectConversationView(paper: paper, destination: destination, conversation: existingConversation)
+            } else {
+                PaperChatView(paper: paper)
+            }
+        }
+        .sheet(isPresented: $isAddingToProject, onDismiss: {
+            if didSaveForChat { showingChat = true }
+            didSaveForChat = false
+            openChatAfterSaving = false
+        }) {
             if let ownerId, let projectService {
                 AddToProjectView(
                     paper: paper,
                     ownerId: ownerId,
-                    service: projectService
-                ) { project in
-                    addedProjectName = project.name
+                    service: projectService,
+                    forChat: openChatAfterSaving
+                ) { saved in
+                    didSaveForChat = openChatAfterSaving
+                    destination = saved
+                    existingConversation = nil
                     Task { await projects?.retry() }
                 }
             }
@@ -142,24 +178,23 @@ struct PaperDetailView: View {
     /// The AI answers only from the paper's information, so it needs at least an abstract.
     private var askSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            NavigationLink {
-                if let ownerId {
-                    PaperChatView(
-                        paper: paper,
-                        persistence: ParseChatPersistenceService(paper: paper, ownerId: ownerId)
-                    )
+            Button {
+                if destination == nil && ownerId != nil && projectService != nil {
+                    openChatAfterSaving = true
+                    isAddingToProject = true
                 } else {
-                    PaperChatView(paper: paper)
+                    showingChat = true
                 }
             } label: {
-                Label("Ask about this paper", systemImage: "sparkles")
+                Label(existingConversation == nil ? "Ask about this paper" : "Continue conversation",
+                      systemImage: "bubble.left.and.text.bubble.right")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .disabled(paper.abstract == nil)
+            .disabled(paper.abstract == nil && existingConversation == nil)
 
-            if paper.abstract == nil {
+            if paper.abstract == nil && existingConversation == nil {
                 Text(viewModel.isLoadingDetails
                      ? "Loading the abstract…"
                      : "Not available: this paper has no abstract for the AI to read.")
@@ -171,22 +206,28 @@ struct PaperDetailView: View {
 
     @ViewBuilder
     private var projectSection: some View {
-        if ownerId != nil, projectService != nil {
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    isAddingToProject = true
-                } label: {
-                    Label("Save to project", systemImage: "folder.badge.plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                if let addedProjectName {
-                    Label("Saved to \(addedProjectName)", systemImage: "checkmark")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+        if !openedFromProject, let destination {
+            HStack {
+                Label("Saved to \(destination.project.name)", systemImage: "checkmark")
+                    .font(.subheadline)
+                Spacer()
+                NavigationLink("View project") { ProjectWorkspaceView(project: destination.project) }
+                    .font(.subheadline.weight(.semibold))
             }
+            if projectService != nil {
+                Button("Save to another project") { isAddingToProject = true }
+                    .font(.subheadline)
+            }
+        } else if !openedFromProject, ownerId != nil, projectService != nil {
+            Button {
+                isAddingToProject = true
+            } label: {
+                Label("Save to project", systemImage: "folder.badge.plus")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .foregroundStyle(ProfileTheme.onAccent)
+            .controlSize(.large)
         }
     }
 
@@ -201,168 +242,102 @@ private struct AddToProjectView: View {
     @State private var isCreating = false
     @State private var projects: [ResearchProject] = []
     @State private var isLoading = true
-    @State private var selectedProjectId: String?
+    @State private var isSaving = false
+    @State private var name = ""
     @State private var error: ProjectServiceError?
+    @State private var loadFailed = false
 
     let paper: Paper
     let ownerId: String
     let service: any ProjectService
-    let onAdded: (ResearchProject) -> Void
+    let forChat: Bool
+    let onAdded: (SavedPaperDestination) -> Void
+
+    private var creating: Bool { isCreating || (!isLoading && !loadFailed && projects.isEmpty) }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
-            List {
-                Button {
-                    isCreating = true
-                } label: {
-                    Label("New project", systemImage: "folder.badge.plus")
-                }
-                .disabled(selectedProjectId != nil)
-
+            Form {
                 if isLoading {
                     ProgressView("Loading projects…")
-                } else if !projects.isEmpty {
+                } else if creating {
+                    Section {
+                        TextField("Project name", text: $name)
+                            .textInputAutocapitalization(.sentences)
+                    } header: {
+                        Text("Project name")
+                    } footer: {
+                        if trimmedName != paper.title { Label(paper.title, systemImage: "doc.text") }
+                    }
+                    Button(forChat ? "Create and chat" : "Create and save") { Task { await save() } }
+                        .disabled(trimmedName.isEmpty || isSaving)
+                    if !projects.isEmpty {
+                        Button("Choose existing project") { isCreating = false; error = nil }
+                    }
+                } else if !loadFailed {
+                    Button { isCreating = true } label: {
+                        Label("New project", systemImage: "folder.badge.plus")
+                    }
                     Section("Your projects") {
                         ForEach(projects) { project in
-                            Button {
-                                Task { await add(to: project) }
-                            } label: {
-                                HStack {
-                                    Label(project.name, systemImage: "folder")
-                                    Spacer()
-                                    if selectedProjectId == project.id { ProgressView() }
-                                }
+                            Button { Task { await save(to: project) } } label: {
+                                Label(project.name, systemImage: "folder")
                             }
-                            .disabled(selectedProjectId != nil)
                         }
                     }
                 }
-            }
-            .navigationDestination(isPresented: $isCreating) {
-                CreateProjectView(suggestedName: paper.title, paper: paper, ownerId: ownerId, service: service) { project in
-                    onAdded(project)
-                    dismiss()
+                if let error {
+                    Section {
+                        Text(error.message)
+                        if loadFailed { Button("Retry") { Task { await loadProjects() } } }
+                    }
                 }
+                if isSaving { ProgressView("Saving paper…") }
             }
-            .navigationTitle("Save to project")
+            .disabled(isSaving)
+            .navigationTitle(forChat ? "Choose a project for chat" : "Save to project")
             .navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled(selectedProjectId != nil)
+            .interactiveDismissDisabled(isSaving)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(selectedProjectId != nil)
+                    Button("Cancel") { dismiss() }.disabled(isSaving)
                 }
             }
-            .task { await loadProjects() }
-            .alert("Couldn’t add paper", isPresented: Binding(
-                get: { error != nil },
-                set: { if !$0 { error = nil } }
-            )) {
-                Button("OK", role: .cancel) { error = nil }
-            } message: {
-                Text(error?.message ?? "Please try again.")
+            .task {
+                name = paper.title
+                await loadProjects()
             }
         }
     }
 
-    @MainActor
     private func loadProjects() async {
-        guard isLoading else { return }
+        isLoading = true
+        error = nil
+        defer { isLoading = false }
         do {
             projects = try await service.recentProjects(ownerId: ownerId, limit: .max)
+            loadFailed = false
         } catch {
             self.error = ProjectServiceError(error)
-        }
-        isLoading = false
-    }
-
-    @MainActor
-    private func add(to project: ResearchProject) async {
-        guard selectedProjectId == nil else { return }
-        selectedProjectId = project.id
-        do {
-            try await service.add(paper: paper, to: project, ownerId: ownerId)
-            onAdded(project)
-            dismiss()
-        } catch {
-            self.error = ProjectServiceError(error)
-            selectedProjectId = nil
-        }
-    }
-}
-
-private struct CreateProjectView: View {
-    @State private var name: String
-    @State private var isSaving = false
-    @State private var error: ProjectServiceError?
-
-    let paper: Paper
-    let ownerId: String
-    let service: any ProjectService
-    let onCreated: (ResearchProject) -> Void
-
-    init(
-        suggestedName: String,
-        paper: Paper,
-        ownerId: String,
-        service: any ProjectService,
-        onCreated: @escaping (ResearchProject) -> Void
-    ) {
-        _name = State(initialValue: suggestedName)
-        self.paper = paper
-        self.ownerId = ownerId
-        self.service = service
-        self.onCreated = onCreated
-    }
-
-    private var trimmedName: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var body: some View {
-        Form {
-            Section("Project name") {
-                TextField("Name", text: $name)
-                    .textInputAutocapitalization(.sentences)
-            }
-
-            if let error {
-                Section {
-                    Label(error.message, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .navigationTitle("New project")
-        .navigationBarTitleDisplayMode(.inline)
-        .interactiveDismissDisabled(isSaving)
-        .navigationBarBackButtonHidden(isSaving)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Create") {
-                    Task { await create() }
-                }
-                .disabled(trimmedName.isEmpty || isSaving)
-            }
-        }
-        .overlay {
-            if isSaving {
-                ProgressView("Creating project…")
-                    .padding()
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            }
+            loadFailed = true
         }
     }
 
-    @MainActor
-    private func create() async {
-        guard !isSaving, !trimmedName.isEmpty else { return }
+    private func save(to project: ResearchProject? = nil) async {
+        guard !isSaving else { return }
         isSaving = true
         error = nil
         defer { isSaving = false }
         do {
-            let project = try await service.createProject(name: trimmedName, ownerId: ownerId, paper: paper)
-            onCreated(project)
+            let saved: SavedPaperDestination
+            if let project {
+                saved = try await service.add(paper: paper, to: project, ownerId: ownerId)
+            } else {
+                saved = try await service.createProject(name: trimmedName, ownerId: ownerId, paper: paper)
+            }
+            onAdded(saved)
+            dismiss()
         } catch {
             self.error = ProjectServiceError(error)
         }

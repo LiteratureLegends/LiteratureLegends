@@ -50,6 +50,7 @@ final class DiscoverNavigationUITests: XCTestCase {
         for mode in ["Light", "Dark"] {
             choices.buttons[mode].tap()
             XCTAssertTrue(choices.buttons[mode].isSelected)
+            capture("Appearance " + mode)
         }
 
         app.terminate()
@@ -96,7 +97,7 @@ final class DiscoverNavigationUITests: XCTestCase {
 
     func testFirstPaperCreatesProjectAndUpdatesHome() {
         app.terminate()
-        app.launchArguments.append("-UITestEmptyProjects")
+        app.launchArguments += ["-UITestEmptyProjects", "-app.appearance", "Dark"]
         app.launch()
         app.tabBars.buttons["Projects"].tap()
         let firstPaper = app.buttons["Find your first paper"]
@@ -112,12 +113,43 @@ final class DiscoverNavigationUITests: XCTestCase {
         let save = app.buttons["Save to project"]
         if !save.isHittable { app.swipeUp() }
         save.tap()
-        let newProject = app.buttons["New project"]
-        XCTAssertTrue(newProject.waitForExistence(timeout: 5))
+        let create = app.buttons["Create and save"]
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Project name"].exists)
         capture("Save to project")
-        newProject.tap()
-        app.buttons["Create"].tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Saved to ")).firstMatch.waitForExistence(timeout: 5))
+        create.tap()
+        XCTAssertTrue(app.buttons["View project"].waitForExistence(timeout: 5))
+
+        app.buttons["Ask about this paper"].tap()
+        let composer = app.descendants(matching: .any).matching(identifier: "chatComposer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        let singleLine = composer.frame.height
+        let question = "How does the paper define migration? Which sources support its conclusions, and what limitations do the authors describe?"
+        composer.typeText(question)
+        XCTAssertGreaterThan(composer.frame.height, singleLine + 12)
+        capture("Growing composer")
+        app.buttons["Send question"].tap()
+        let answer = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Assistant: The paper reports")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        XCTAssertLessThan(composer.frame.height, singleLine + 10)
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["View project"].tap()
+        let paperRow = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Ada Lovelace")).firstMatch
+        XCTAssertTrue(paperRow.waitForExistence(timeout: 5))
+        paperRow.tap()
+        XCTAssertTrue(app.navigationBars["Paper"].waitForExistence(timeout: 5))
+        let resume = app.buttons["Continue conversation"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 5))
+        resume.tap()
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        capture("Dark chat")
+        composer.tap()
+        composer.typeText("Explain the limitations.")
+        app.buttons["Send question"].tap()
+        let followUp = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "You: Explain the limitations.")).firstMatch
+        XCTAssertTrue(followUp.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(app.staticTexts["Continue researching"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Climate Migration study #1"].exists)

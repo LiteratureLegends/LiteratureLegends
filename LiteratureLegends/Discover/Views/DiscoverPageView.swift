@@ -81,6 +81,7 @@ struct DiscoverPageView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .modifier(TabChrome(title: "Home", user: user))
+        .task { await projects.retry() }
         .refreshable { await projects.retry() }
     }
 

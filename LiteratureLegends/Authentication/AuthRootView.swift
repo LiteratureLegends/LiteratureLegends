@@ -153,10 +153,7 @@ private struct AuthenticatedHomeView: View {
         // ProfileView (opened from the badge) reads AuthManager for log out.
         .environmentObject(auth)
         .environment(projects)
-        .task { await projects.loadIfNeeded() }
-        .onChange(of: tab) { _, destination in
-            if destination != .search { Task { await projects.retry() } }
-        }
+        .environment(\.paperLookupService, searchService)
     }
 
     private func openSearch() {

@@ -39,10 +39,12 @@ final class PaperChatViewModel {
         paper: Paper,
         service: any ChatService,
         limiter: DailyQuestionLimiter? = nil,
+        history: [ChatMessage] = [],
         persistence: (any ChatPersisting)? = nil
     ) {
         let limiter = limiter ?? DailyQuestionLimiter()
         self.paper = paper
+        self.messages = history
         self.service = service
         self.limiter = limiter
         self.persistence = persistence

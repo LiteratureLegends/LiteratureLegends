@@ -356,17 +356,7 @@ private struct StoredConversationView: View {
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(messages) { message in
-                            HStack {
-                                if message.role == .user { Spacer(minLength: 40) }
-                                Text(message.text)
-                                    .padding(12)
-                                    .background(
-                                        message.role == .user ? AnyShapeStyle(.tint) : AnyShapeStyle(.background.secondary),
-                                        in: RoundedRectangle(cornerRadius: 16)
-                                    )
-                                    .foregroundStyle(message.role == .user ? .white : .primary)
-                                if message.role == .assistant { Spacer(minLength: 40) }
-                            }
+                            MessageBubble(message: message, revealedText: nil)
                         }
                     }
                     .padding()

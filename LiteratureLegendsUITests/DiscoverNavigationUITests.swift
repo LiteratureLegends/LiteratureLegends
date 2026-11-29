@@ -62,19 +62,22 @@ final class DiscoverNavigationUITests: XCTestCase {
     }
 
     func testOpeningAPaperStaysOnDetailAndBackReturnsToResults() {
-        let discoverBar = app.navigationBars["Find your next idea"]
-        XCTAssertTrue(discoverBar.waitForExistence(timeout: 5))
-
+        let findPaper = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Find a paper")).firstMatch
+        XCTAssertTrue(findPaper.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.searchFields.firstMatch.exists)
+        capture("Home")
+        app.buttons["All projects"].tap()
+        XCTAssertTrue(app.staticTexts["Graph neural networks survey"].waitForExistence(timeout: 5))
+        capture("Projects")
+        app.tabBars.buttons["Home"].tap()
+        findPaper.tap()
         let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Recent Projects"].exists)
-        XCTAssertFalse(app.segmentedControls.firstMatch.exists)
-        search.tap()
-        XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         search.typeText("Geoffrey Hinton\n")
 
         let firstResult = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Geoffrey Hinton study #1,")).firstMatch
         XCTAssertTrue(firstResult.waitForExistence(timeout: 5), "Search results did not appear")
+        capture("Search")
         firstResult.tap()
 
         let detailBar = app.navigationBars["Paper"]
@@ -85,11 +88,45 @@ final class DiscoverNavigationUITests: XCTestCase {
         stillOnDetail.isInverted = true
         wait(for: [stillOnDetail], timeout: 3)
         XCTAssertTrue(detailBar.exists, "Detail screen was replaced")
-        XCTAssertFalse(discoverBar.exists, "Discover page was pushed on top of the detail")
 
         detailBar.buttons.firstMatch.tap()  // Back
-        XCTAssertTrue(discoverBar.waitForExistence(timeout: 5), "Back did not return to Discover")
         XCTAssertTrue(firstResult.waitForExistence(timeout: 5), "Back did not return to the results")
         XCTAssertFalse(detailBar.exists)
+    }
+
+    func testFirstPaperCreatesProjectAndUpdatesHome() {
+        app.terminate()
+        app.launchArguments.append("-UITestEmptyProjects")
+        app.launch()
+        app.tabBars.buttons["Projects"].tap()
+        let firstPaper = app.buttons["Find your first paper"]
+        XCTAssertTrue(firstPaper.waitForExistence(timeout: 5))
+        capture("First project")
+        firstPaper.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        search.typeText("Climate migration\n")
+        let result = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Climate Migration study #1,")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
+        let save = app.buttons["Save to project"]
+        if !save.isHittable { app.swipeUp() }
+        save.tap()
+        let newProject = app.buttons["New project"]
+        XCTAssertTrue(newProject.waitForExistence(timeout: 5))
+        capture("Save to project")
+        newProject.tap()
+        app.buttons["Create"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Saved to ")).firstMatch.waitForExistence(timeout: 5))
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(app.staticTexts["Continue researching"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Climate Migration study #1"].exists)
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

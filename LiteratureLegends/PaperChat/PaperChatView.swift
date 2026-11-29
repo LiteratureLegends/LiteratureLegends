@@ -50,26 +50,33 @@ struct PaperChatView: View {
                         }
                     }
                     .padding()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                        if followReply, let typingMessageID {
-                            proxy.scrollTo(typingMessageID, anchor: .bottom)
-                        }
-                    }
                 }
                 .simultaneousGesture(DragGesture().onChanged { _ in followReply = false })
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: viewModel.messages.count) { previous, current in
+                    guard current > previous, let message = viewModel.messages.last else { return }
                     typingMessageID = nil
-                    if current > previous {
+                    if message.role == .user {
                         followReply = true
-                        if !reduceMotion, let reply = viewModel.messages.last, reply.role == .assistant {
+                        scrollToBottom(proxy)
+                    } else {
+                        if !reduceMotion {
                             revealedText = AttributedString()
-                            typingMessageID = reply.id
+                            typingMessageID = message.id
                         }
+                        if followReply { proxy.scrollTo(message.id, anchor: .top) }
                     }
-                    scrollToBottom(proxy)
                 }
-                .onChange(of: viewModel.isSending) { scrollToBottom(proxy) }
+                .overlay(alignment: .bottomTrailing) {
+                    if !followReply, !viewModel.messages.isEmpty {
+                        Button("Latest", systemImage: "arrow.down") {
+                            followReply = true
+                            scrollToBottom(proxy)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .padding(8)
+                    }
+                }
             }
 
             Divider()
@@ -156,6 +163,25 @@ struct PaperChatView: View {
 
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !viewModel.pendingTurns.isEmpty && !viewModel.isSaving {
+                HStack {
+                    Text("Conversation changes haven’t been saved.")
+                    Spacer()
+                    Button("Retry saving") { Task { await viewModel.retrySaving() } }
+                        .disabled(viewModel.isSending)
+                }
+                .font(.footnote)
+            }
+            if let problem = viewModel.errorMessage {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(viewModel.isConfigured ? problem : "Paper chat is currently unavailable.")
+                    if viewModel.failedQuestion != nil {
+                        Button("Retry question") { Task { await viewModel.retryQuestion() } }
+                            .disabled(viewModel.isSending || viewModel.isSaving)
+                    }
+                }
+                .font(.footnote)
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Ask about this…", text: $viewModel.draft, axis: .vertical)
                     .lineLimit(1...5)
@@ -170,6 +196,7 @@ struct PaperChatView: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 32))
+                        .frame(width: 44, height: 44)
                 }
                 .disabled(!viewModel.canSend)
                 .accessibilityLabel("Send question")
@@ -193,7 +220,7 @@ struct PaperChatView: View {
     }
 }
 
-private struct MessageBubble: View {
+struct MessageBubble: View {
     let message: ChatMessage
     let revealedText: AttributedString?
 
@@ -211,7 +238,7 @@ private struct MessageBubble: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .foregroundStyle(isUser ? Color.white : Color.primary)
+            .foregroundStyle(isUser ? ProfileTheme.onAccent : Color.primary)
             .background(isUser ? AnyShapeStyle(.tint) : AnyShapeStyle(.background.secondary),
                         in: RoundedRectangle(cornerRadius: 18))
             if !isUser { Spacer(minLength: 40) }

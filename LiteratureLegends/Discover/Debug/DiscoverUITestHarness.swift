@@ -18,7 +18,10 @@ struct DiscoverUITestHarness: View {
         AuthRootView(
             authService: DiscoverTestAuthService(),
             searchService: MockPaperSearchService(delay: .milliseconds(200)),
-            projectService: MockProjectService(delay: .zero)
+            projectService: MockProjectService(
+                behavior: .projects(ProcessInfo.processInfo.arguments.contains("-UITestEmptyProjects") ? [] : MockProjectService.samples),
+                delay: .zero
+            )
         )
     }
 }

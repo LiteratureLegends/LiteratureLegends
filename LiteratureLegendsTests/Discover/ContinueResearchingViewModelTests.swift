@@ -22,12 +22,12 @@ final class ContinueResearchingViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.state, .loaded(MockProjectService.samples))
     }
 
-    func testCapsAtFiveProjects() async {
+    func testIncludesAllProjectsInServiceOrder() async {
         let many = (1...8).map { ResearchProject(id: "p\($0)", name: "P\($0)", updatedAt: nil) }
         let viewModel = makeViewModel(.projects(many))
         await viewModel.loadIfNeeded()
         guard case .loaded(let projects) = viewModel.state else { return XCTFail("Expected loaded") }
-        XCTAssertEqual(projects.count, ContinueResearchingViewModel.projectLimit)
+        XCTAssertEqual(projects, many)
     }
 
     func testEmptyState() async {

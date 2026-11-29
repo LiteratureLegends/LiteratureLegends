@@ -111,6 +111,24 @@ final class PaperChatViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.remainingToday, 20)
     }
 
+    func testRetrySavingKeepsOriginalAnswerAndAllowance() async {
+        let persistence = RetryableChatStore()
+        let viewModel = PaperChatViewModel(paper: MockPaperSearchService.sample,
+                                           service: RecordingChatService(),
+                                           limiter: DailyQuestionLimiter(defaults: defaults, limit: 2),
+                                           persistence: persistence)
+        viewModel.draft = "What changed?"
+        await viewModel.send()
+        let original = viewModel.messages
+        XCTAssertEqual(viewModel.pendingTurns.count, 1)
+        await viewModel.retrySaving()
+        XCTAssertTrue(viewModel.pendingTurns.isEmpty)
+        XCTAssertEqual(viewModel.messages, original)
+        XCTAssertEqual(viewModel.remainingToday, 1)
+        let ids = await persistence.attempts
+        XCTAssertEqual(ids, [original.last?.id, original.last?.id].compactMap { $0 })
+    }
+
     func testOfflineErrorIsMapped() async {
         let viewModel = makeViewModel(MockChatService(behavior: .failure(.offline), delay: .zero))
         viewModel.draft = "Q"
@@ -159,5 +177,14 @@ private struct TruncatingChatService: ChatService {
 
     func answer(question: String, about paper: Paper, history: [ChatMessage]) async throws -> ChatReply {
         ChatReply(text: "Partial", isTruncated: true)
+    }
+}
+
+private actor RetryableChatStore: ChatPersisting {
+    private(set) var attempts: [UUID] = []
+    func prepare(paperTitle: String) async throws {}
+    func saveTurn(userMessage: ChatMessage, assistantMessage: ChatMessage, paperTitle: String) async throws {
+        attempts.append(assistantMessage.id)
+        if attempts.count == 1 { throw URLError(.notConnectedToInternet) }
     }
 }

@@ -7,14 +7,19 @@
 
 import Foundation
 
-struct MockProjectService: ProjectService {
+actor MockProjectService: ProjectService {
     enum Behavior: Sendable {
         case projects([ResearchProject])
         case failure(ProjectServiceError)
     }
 
-    var behavior: Behavior = .projects(MockProjectService.samples)
-    var delay: Duration = .milliseconds(300)
+    private var behavior: Behavior
+    private let delay: Duration
+
+    init(behavior: Behavior = .projects(MockProjectService.samples), delay: Duration = .milliseconds(300)) {
+        self.behavior = behavior
+        self.delay = delay
+    }
 
     func recentProjects(ownerId: String, limit: Int) async throws -> [ResearchProject] {
         if delay > .zero { try await Task.sleep(for: delay) }
@@ -27,7 +32,9 @@ struct MockProjectService: ProjectService {
     func createProject(name: String, ownerId: String, paper: Paper) async throws -> ResearchProject {
         if delay > .zero { try await Task.sleep(for: delay) }
         if case .failure(let error) = behavior { throw error }
-        return ResearchProject(id: UUID().uuidString, name: name, updatedAt: .now, ownerId: ownerId)
+        let project = ResearchProject(id: UUID().uuidString, name: name, updatedAt: .now, ownerId: ownerId)
+        if case .projects(let projects) = behavior { behavior = .projects([project] + projects) }
+        return project
     }
 
     func add(paper: Paper, to project: ResearchProject, ownerId: String) async throws {

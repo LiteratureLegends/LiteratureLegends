@@ -10,9 +10,8 @@ import SwiftUI
 
 struct PaperDetailView: View {
     @State private var viewModel: PaperDetailViewModel
-    @State private var isCreatingProject = false
+    @Environment(ContinueResearchingViewModel.self) private var projects: ContinueResearchingViewModel?
     @State private var isAddingToProject = false
-    @State private var createdProjectName: String?
     @State private var addedProjectName: String?
     private let ownerId: String?
     private let projectService: (any ProjectService)?
@@ -66,36 +65,9 @@ struct PaperDetailView: View {
                     service: projectService
                 ) { project in
                     addedProjectName = project.name
+                    Task { await projects?.retry() }
                 }
             }
-        }
-        .sheet(isPresented: $isCreatingProject) {
-            if let ownerId, let projectService {
-                CreateProjectView(
-                    suggestedName: paper.title,
-                    paper: paper,
-                    ownerId: ownerId,
-                    service: projectService
-                ) { project in
-                    createdProjectName = project.name
-                }
-            }
-        }
-        .alert("Added to project", isPresented: Binding(
-            get: { addedProjectName != nil },
-            set: { if !$0 { addedProjectName = nil } }
-        )) {
-            Button("OK", role: .cancel) { addedProjectName = nil }
-        } message: {
-            Text("This paper was added to “\(addedProjectName ?? "")”.")
-        }
-        .alert("Project created", isPresented: Binding(
-            get: { createdProjectName != nil },
-            set: { if !$0 { createdProjectName = nil } }
-        )) {
-            Button("OK", role: .cancel) { createdProjectName = nil }
-        } message: {
-            Text("“\(createdProjectName ?? "")” was saved to your projects.")
         }
     }
 
@@ -200,24 +172,20 @@ struct PaperDetailView: View {
     @ViewBuilder
     private var projectSection: some View {
         if ownerId != nil, projectService != nil {
-            VStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
                 Button {
                     isAddingToProject = true
                 } label: {
-                    Label("Add to existing project", systemImage: "folder")
+                    Label("Save to project", systemImage: "folder.badge.plus")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-
-                Button {
-                    isCreatingProject = true
-                } label: {
-                    Label("Create project from paper", systemImage: "folder.badge.plus")
-                        .frame(maxWidth: .infinity)
+                if let addedProjectName {
+                    Label("Saved to \(addedProjectName)", systemImage: "checkmark")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
             }
         }
     }
@@ -230,6 +198,7 @@ struct PaperDetailView: View {
 
 private struct AddToProjectView: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var isCreating = false
     @State private var projects: [ResearchProject] = []
     @State private var isLoading = true
     @State private var selectedProjectId: String?
@@ -242,33 +211,40 @@ private struct AddToProjectView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            List {
+                Button {
+                    isCreating = true
+                } label: {
+                    Label("New project", systemImage: "folder.badge.plus")
+                }
+                .disabled(selectedProjectId != nil)
+
                 if isLoading {
                     ProgressView("Loading projects…")
-                } else if projects.isEmpty, error == nil {
-                    ContentUnavailableView(
-                        "No projects yet",
-                        systemImage: "folder",
-                        description: Text("Create a project first, then add this paper to it.")
-                    )
-                } else {
-                    List(projects) { project in
-                        Button {
-                            Task { await add(to: project) }
-                        } label: {
-                            HStack {
-                                Label(project.name, systemImage: "folder")
-                                Spacer()
-                                if selectedProjectId == project.id {
-                                    ProgressView()
+                } else if !projects.isEmpty {
+                    Section("Your projects") {
+                        ForEach(projects) { project in
+                            Button {
+                                Task { await add(to: project) }
+                            } label: {
+                                HStack {
+                                    Label(project.name, systemImage: "folder")
+                                    Spacer()
+                                    if selectedProjectId == project.id { ProgressView() }
                                 }
                             }
+                            .disabled(selectedProjectId != nil)
                         }
-                        .disabled(selectedProjectId != nil)
                     }
                 }
             }
-            .navigationTitle("Add to project")
+            .navigationDestination(isPresented: $isCreating) {
+                CreateProjectView(suggestedName: paper.title, paper: paper, ownerId: ownerId, service: service) { project in
+                    onAdded(project)
+                    dismiss()
+                }
+            }
+            .navigationTitle("Save to project")
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(selectedProjectId != nil)
             .toolbar {
@@ -293,7 +269,7 @@ private struct AddToProjectView: View {
     private func loadProjects() async {
         guard isLoading else { return }
         do {
-            projects = try await service.recentProjects(ownerId: ownerId, limit: 100)
+            projects = try await service.recentProjects(ownerId: ownerId, limit: .max)
         } catch {
             self.error = ProjectServiceError(error)
         }
@@ -316,7 +292,6 @@ private struct AddToProjectView: View {
 }
 
 private struct CreateProjectView: View {
-    @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var isSaving = false
     @State private var error: ProjectServiceError?
@@ -345,41 +320,36 @@ private struct CreateProjectView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Project name") {
-                    TextField("Name", text: $name)
-                        .textInputAutocapitalization(.sentences)
-                }
+        Form {
+            Section("Project name") {
+                TextField("Name", text: $name)
+                    .textInputAutocapitalization(.sentences)
+            }
 
-                if let error {
-                    Section {
-                        Label(error.message, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.secondary)
-                    }
+            if let error {
+                Section {
+                    Label(error.message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("New project")
-            .navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled(isSaving)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isSaving)
+        }
+        .navigationTitle("New project")
+        .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(isSaving)
+        .navigationBarBackButtonHidden(isSaving)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Create") {
+                    Task { await create() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        Task { await create() }
-                    }
-                    .disabled(trimmedName.isEmpty || isSaving)
-                }
+                .disabled(trimmedName.isEmpty || isSaving)
             }
-            .overlay {
-                if isSaving {
-                    ProgressView("Creating project…")
-                        .padding()
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                }
+        }
+        .overlay {
+            if isSaving {
+                ProgressView("Creating project…")
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
         }
     }
@@ -393,7 +363,6 @@ private struct CreateProjectView: View {
         do {
             let project = try await service.createProject(name: trimmedName, ownerId: ownerId, paper: paper)
             onCreated(project)
-            dismiss()
         } catch {
             self.error = ProjectServiceError(error)
         }

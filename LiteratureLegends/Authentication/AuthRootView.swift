@@ -74,11 +74,19 @@ private struct AuthEntryView: View {
 }
 
 // Screen displayed after successful login
+private enum ResearchTab { case home, search, projects }
+
 private struct AuthenticatedHomeView: View {
     @ObservedObject var auth: AuthManager
     let user: AuthUser
     private let searchService: (any PaperSearchService)?
     private let projectService: any ProjectService
+
+    @State private var tab = ResearchTab.home
+    @State private var searchPath = NavigationPath()
+    @State private var projectsPath = NavigationPath()
+    @State private var focusSearch = false
+    @State private var projects: ContinueResearchingViewModel
 
     init(
         auth: AuthManager,
@@ -95,47 +103,71 @@ private struct AuthenticatedHomeView: View {
         } else {
             self.searchService = nil
         }
-        self.projectService = projectService ?? ParseProjectService()
+        let service = projectService ?? ParseProjectService()
+        self.projectService = service
+        _projects = State(initialValue: ContinueResearchingViewModel(ownerId: user.id, service: service))
     }
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             NavigationStack {
                 DiscoverPageView(
                     user: user,
                     searchService: searchService,
-                    projectService: projectService
+                    projectService: projectService,
+                    projects: projects,
+                    findPaper: openSearch,
+                    allProjects: {
+                        projectsPath = NavigationPath()
+                        tab = .projects
+                    }
                 )
             }
+            .tag(ResearchTab.home)
             .tabItem {
                 Label("Home", systemImage: "house")
             }
 
-            NavigationStack {
+            NavigationStack(path: $searchPath) {
                 SearchTabView(
+                    focusSearch: $focusSearch,
                     user: user,
                     searchService: searchService,
                     projectService: projectService
                 )
             }
+            .tag(ResearchTab.search)
             .tabItem {
                 Label("Search", systemImage: "magnifyingglass")
             }
 
-            NavigationStack {
-                ProjectsTabView(user: user, projectService: projectService)
+            NavigationStack(path: $projectsPath) {
+                ContinueResearchingView(viewModel: projects, findPaper: openSearch)
+                    .modifier(TabChrome(title: "Projects", user: user))
             }
+            .tag(ResearchTab.projects)
             .tabItem {
                 Label("Projects", systemImage: "folder")
             }
         }
         // ProfileView (opened from the badge) reads AuthManager for log out.
         .environmentObject(auth)
+        .environment(projects)
+        .task { await projects.loadIfNeeded() }
+        .onChange(of: tab) { _, destination in
+            if destination != .search { Task { await projects.retry() } }
+        }
+    }
+
+    private func openSearch() {
+        searchPath = NavigationPath()
+        focusSearch = true
+        tab = .search
     }
 }
 
 /// Matches the Home page chrome: inline serif title and the profile badge.
-private struct TabChrome: ViewModifier {
+struct TabChrome: ViewModifier {
     let title: String
     let user: AuthUser
 
@@ -161,6 +193,7 @@ private struct TabChrome: ViewModifier {
 }
 
 private struct SearchTabView: View {
+    @Binding var focusSearch: Bool
     let user: AuthUser
     let searchService: (any PaperSearchService)?
     let projectService: any ProjectService
@@ -170,6 +203,7 @@ private struct SearchTabView: View {
             if let searchService {
                 DiscoverView(
                     service: searchService,
+                    focusSearch: $focusSearch,
                     ownerId: user.id,
                     projectService: projectService
                 ) {
@@ -183,28 +217,5 @@ private struct SearchTabView: View {
             }
         }
         .modifier(TabChrome(title: "Search", user: user))
-    }
-}
-
-private struct ProjectsTabView: View {
-    let user: AuthUser
-    let projectService: any ProjectService
-    @State private var projects: ContinueResearchingViewModel
-
-    init(user: AuthUser, projectService: any ProjectService) {
-        self.user = user
-        self.projectService = projectService
-        _projects = State(initialValue: ContinueResearchingViewModel(ownerId: user.id, service: projectService))
-    }
-
-    var body: some View {
-        ScrollView {
-            ContinueResearchingView(viewModel: projects)
-                .padding()
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
-        .modifier(TabChrome(title: "Projects", user: user))
-        .task { await projects.loadIfNeeded() }
-        .refreshable { await projects.retry() }
     }
 }

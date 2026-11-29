@@ -9,7 +9,7 @@
 import Foundation
 
 /// A row of the Back4App `Project` class.
-struct ResearchProject: Identifiable, Equatable, Sendable {
+struct ResearchProject: Identifiable, Hashable, Sendable {
     /// Parse `objectId`.
     let id: String
     let name: String

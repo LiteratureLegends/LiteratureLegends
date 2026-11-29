@@ -7,6 +7,7 @@ protocol ChatPersisting: Sendable {
 
 actor ParseChatPersistenceService: ChatPersisting {
     private var projectId: String?
+    private var unlinkedProjectId: String?
     private var paperId: String?
     private let ownerId: String
     private let paperToCreate: Paper?
@@ -16,6 +17,11 @@ actor ParseChatPersistenceService: ChatPersisting {
 
     private var conversationId: String?
     private var nextSequenceNumber = 0
+    private var savedMessageIDs: Set<UUID> = []
+    private let conversationRequestID = UUID()
+    private let projectRequestID = UUID()
+    private let paperRequestID = UUID()
+    private let itemRequestID = UUID()
 
     init(
         projectId: String,
@@ -63,7 +69,7 @@ actor ParseChatPersistenceService: ChatPersisting {
             "title": paperTitle,
             "ACL": ownerACL,
         ]
-        conversationId = try await create(className: "Conversation", body: body)
+        conversationId = try await create(className: "Conversation", body: body, requestID: conversationRequestID)
     }
 
     func saveTurn(userMessage: ChatMessage, assistantMessage: ChatMessage, paperTitle: String) async throws {
@@ -93,7 +99,7 @@ actor ParseChatPersistenceService: ChatPersisting {
             "retrievedAt": Self.parseDateValue(paper.retrievedAt),
             "ACL": ownerACL,
         ]
-        let createdPaperId = try await create(className: "Paper", body: body)
+        let createdPaperId = try await create(className: "Paper", body: body, requestID: paperRequestID)
         paperId = createdPaperId
         return createdPaperId
     }
@@ -101,14 +107,14 @@ actor ParseChatPersistenceService: ChatPersisting {
     private func resolveProjectId(paperId: String, paperTitle: String) async throws -> String {
         if let projectId { return projectId }
 
-        let createdProjectId = try await create(
-            className: "Project",
-            body: [
-                "name": paperTitle,
-                "ownerId": ownerId,
-                "ACL": ownerACL,
-            ]
-        )
+        if unlinkedProjectId == nil {
+            unlinkedProjectId = try await create(
+                className: "Project",
+                body: ["name": paperTitle, "ownerId": ownerId, "ACL": ownerACL],
+                requestID: projectRequestID
+            )
+        }
+        guard let createdProjectId = unlinkedProjectId else { throw ProjectServiceError.unexpectedResponse }
         _ = try await create(
             className: "ProjectItem",
             body: [
@@ -116,8 +122,9 @@ actor ParseChatPersistenceService: ChatPersisting {
                 "paperId": paperId,
                 "addedAt": Self.parseDateValue(.now),
                 "ACL": ownerACL,
-            ]
+            ], requestID: itemRequestID
         )
+        unlinkedProjectId = nil
         projectId = createdProjectId
         return createdProjectId
     }
@@ -131,6 +138,7 @@ actor ParseChatPersistenceService: ChatPersisting {
     }
 
     private func saveMessage(_ message: ChatMessage, conversationId: String) async throws {
+        guard !savedMessageIDs.contains(message.id) else { return }
         _ = try await create(
             className: "Message",
             body: [
@@ -139,18 +147,20 @@ actor ParseChatPersistenceService: ChatPersisting {
                 "content": message.text,
                 "sequenceNumber": nextSequenceNumber,
                 "ACL": ownerACL,
-            ]
+            ], requestID: message.id
         )
+        savedMessageIDs.insert(message.id)
         nextSequenceNumber += 1
     }
 
-    private func create(className: String, body: [String: Any]) async throws -> String {
-        let request = try makeRequest(
+    private func create(className: String, body: [String: Any], requestID: UUID) async throws -> String {
+        var request = try makeRequest(
             className: className,
             method: "POST",
             objectId: nil,
             body: body
         )
+        request.setValue(requestID.uuidString, forHTTPHeaderField: "X-Parse-Request-Id")
         let data = try await perform(request, operation: "create \(className)")
         guard let response = try? JSONDecoder().decode(ChatCreateResponse.self, from: data) else {
             logDecodeFailure(className: className, data: data)

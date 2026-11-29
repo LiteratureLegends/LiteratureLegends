@@ -2,10 +2,7 @@
 //  PaperChatViewModel.swift
 //  LiteratureLegends · PaperChat
 //
-//  Keeps the conversation in memory and sends earlier turns as context.
-//  TODO: Save Conversation/Message (readme.md › Schema) to Back4App so chats persist and can be
-//  saved to a project.
-//
+//  Manages question history, daily allowance, and pending conversation saves.
 
 import Foundation
 import Observation
@@ -20,7 +17,9 @@ final class PaperChatViewModel {
     var draft = ""
     private(set) var messages: [ChatMessage] = []
     private(set) var isSending = false
-    /// The last problem encountered, retained for diagnostics and tests but not presented in the UI.
+    private(set) var failedQuestion: String?
+    private(set) var pendingTurns: [(question: ChatMessage, answer: ChatMessage)] = []
+    private(set) var isSaving = false
     private(set) var errorMessage: String? {
         didSet {
             if let errorMessage {
@@ -64,7 +63,7 @@ final class PaperChatViewModel {
     var hasReachedDailyLimit: Bool { remainingToday == 0 }
 
     var canSend: Bool {
-        isConfigured && !isSending && !trimmedDraft.isEmpty && !isDraftTooLong && !hasReachedDailyLimit
+        isConfigured && !isSending && !isSaving && !trimmedDraft.isEmpty && !isDraftTooLong && !hasReachedDailyLimit
     }
 
     /// "[1] Title (Year)" for the source footer.
@@ -73,19 +72,35 @@ final class PaperChatViewModel {
         return "[1] \(paper.title)"
     }
 
-    func preparePersistence() async {
-        guard let persistence else { return }
+    func retrySaving() async {
+        guard !isSending else { return }
+        await savePendingTurns()
+    }
+
+    private func savePendingTurns() async {
+        guard let persistence, !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
         do {
-            try await persistence.prepare(paperTitle: paper.title)
+            while let turn = pendingTurns.first {
+                try await persistence.saveTurn(userMessage: turn.question, assistantMessage: turn.answer, paperTitle: paper.title)
+                pendingTurns.removeFirst()
+            }
         } catch {
-            let projectError = ProjectServiceError(error)
-            errorMessage = "The conversation couldn't be saved. \(projectError.message)"
+            Self.logError(ProjectServiceError(error).message)
         }
     }
 
     func send() async {
-        let question = trimmedDraft
-        guard !isSending else { return }
+        await send(trimmedDraft)
+    }
+
+    func retryQuestion() async {
+        if let failedQuestion { await send(failedQuestion) }
+    }
+
+    private func send(_ question: String) async {
+        guard !isSending, !isSaving else { return }
         guard isConfigured else { errorMessage = ChatError.missingAPIKey.message; return }
         guard !question.isEmpty else { return }
         guard question.count <= Self.maxQuestionLength else {
@@ -100,12 +115,11 @@ final class PaperChatViewModel {
         let history = messages
         let userMessage = ChatMessage(role: .user, text: question)
         messages.append(userMessage)
-        draft = ""
+        if trimmedDraft == question { draft = "" }
+        failedQuestion = nil
         errorMessage = nil
         isSending = true
         defer { isSending = false }
-
-        await preparePersistence()
 
         do {
             let reply = try await service.answer(question: question, about: paper, history: history)
@@ -116,23 +130,15 @@ final class PaperChatViewModel {
             messages.append(assistantMessage)
             limiter.recordQuestion()
             remainingToday = limiter.remainingToday
-            if let persistence {
-                do {
-                    try await persistence.saveTurn(
-                        userMessage: userMessage,
-                        assistantMessage: assistantMessage,
-                        paperTitle: paper.title
-                    )
-                    errorMessage = nil
-                } catch {
-                    let projectError = ProjectServiceError(error)
-                    errorMessage = "The answer was received, but the conversation wasn't saved. \(projectError.message)"
-                }
+            if persistence != nil {
+                pendingTurns.append((userMessage, assistantMessage))
+                await savePendingTurns()
             }
         } catch {
             // Drop the unanswered question so history stays in user/model pairs; restore it for a retry.
             messages.removeAll { $0.id == userMessage.id }
             if draft.isEmpty { draft = question }
+            if !(error is CancellationError) { failedQuestion = question }
             errorMessage = error is CancellationError ? nil : ChatError(error).message
         }
     }

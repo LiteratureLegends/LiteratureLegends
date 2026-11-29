@@ -25,6 +25,8 @@ final class GeminiChatService: ChatService {
     static let requestTimeout: TimeInterval = 30
     /// Wait before the single automatic retry after HTTP 503 (overloaded) or a timeout.
     static let defaultRetryDelay: Duration = .seconds(2)
+    /// Scanned text beyond this many characters is dropped, to bound request size and token use.
+    static let maxDocumentCharacters = 30_000
 
     static let systemInstruction = """
     You are a research assistant for students. Answer only from the provided paper information. \
@@ -55,7 +57,11 @@ final class GeminiChatService: ChatService {
     var isConfigured: Bool { apiKey != nil }
 
     func answer(question: String, about paper: Paper, history: [ChatMessage]) async throws -> ChatReply {
-        let request = try makeRequest(question: question, paper: paper, history: history)
+        try await answer(question: question, about: paper, documentText: nil, history: history)
+    }
+
+    func answer(question: String, about paper: Paper, documentText: String?, history: [ChatMessage]) async throws -> ChatReply {
+        let request = try makeRequest(question: question, paper: paper, documentText: documentText, history: history)
         do {
             return try await send(request)
         } catch let error as ChatError where Self.isRetryable(error) {
@@ -87,7 +93,7 @@ final class GeminiChatService: ChatService {
 
     // MARK: Request
 
-    func makeRequest(question: String, paper: Paper, history: [ChatMessage]) throws -> URLRequest {
+    func makeRequest(question: String, paper: Paper, documentText: String? = nil, history: [ChatMessage]) throws -> URLRequest {
         guard let apiKey else { throw ChatError.missingAPIKey }
 
         var request = URLRequest(url: Self.baseURL.appendingPathComponent("\(model):generateContent"))
@@ -99,11 +105,18 @@ final class GeminiChatService: ChatService {
         if let bundleIdentifier {
             request.setValue(bundleIdentifier, forHTTPHeaderField: "X-Ios-Bundle-Identifier")
         }
-        request.httpBody = try JSONEncoder().encode(Self.makeBody(question: question, paper: paper, history: history))
+        request.httpBody = try JSONEncoder().encode(
+            Self.makeBody(question: question, paper: paper, documentText: documentText, history: history)
+        )
         return request
     }
 
-    static func makeBody(question: String, paper: Paper, history: [ChatMessage]) -> GenerateContentRequest {
+    static func makeBody(
+        question: String,
+        paper: Paper,
+        documentText: String? = nil,
+        history: [ChatMessage]
+    ) -> GenerateContentRequest {
         var contents = trimmedHistory(history).map { message in
             GenerateContentRequest.Content(role: message.role == .user ? "user" : "model",
                                            parts: [.init(text: message.text)])
@@ -111,7 +124,7 @@ final class GeminiChatService: ChatService {
         contents.append(.init(role: "user", parts: [.init(text: question)]))
 
         return GenerateContentRequest(
-            systemInstruction: .init(role: nil, parts: [.init(text: systemInstruction + "\n\n" + paperContext(paper))]),
+            systemInstruction: .init(role: nil, parts: [.init(text: fullInstruction(paper: paper, documentText: documentText))]),
             contents: contents,
             generationConfig: .init(maxOutputTokens: maxOutputTokens,
                                     thinkingConfig: .init(thinkingLevel: thinkingLevel))
@@ -138,6 +151,25 @@ final class GeminiChatService: ChatService {
         if let url = paper.openURL { lines.append("Link: \(url.absoluteString)") }
         lines.append("Abstract: \(paper.abstract ?? "Not available.")")
         return lines.joined(separator: "\n")
+    }
+
+    /// The system prompt plus every source the model may use. A matched paper is [1] and the
+    /// scanned pages are [2]; a scan with no matching paper has the scanned pages as [1].
+    static func fullInstruction(paper: Paper, documentText: String?) -> String {
+        let text = documentText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { return systemInstruction + "\n\n" + paperContext(paper) }
+
+        let scanLabel = paper.isScanOnly ? "[1]" : "[2]"
+        let clipped = String(text.prefix(maxDocumentCharacters))
+        let note = clipped.count < text.count ? "\n(Text cut off after \(maxDocumentCharacters.formatted()) characters.)" : ""
+        var sections = [
+            systemInstruction,
+            "The student scanned a document. Its text was read by OCR, so it may contain errors. " +
+                "Treat it as a source and cite it as \(scanLabel) when you use it.",
+        ]
+        if !paper.isScanOnly { sections.append(paperContext(paper)) }
+        sections.append("Scanned document text \(scanLabel):\n\(clipped)\(note)")
+        return sections.joined(separator: "\n\n")
     }
 
     // MARK: Response

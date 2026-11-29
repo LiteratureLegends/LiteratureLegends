@@ -38,6 +38,16 @@ protocol ChatService: Sendable {
 
     /// Answers `question` using only `paper`'s information, with earlier turns as context.
     func answer(question: String, about paper: Paper, history: [ChatMessage]) async throws -> ChatReply
+
+    /// Like `answer(question:about:history:)`, but also gives the model the OCR text of a scanned
+    /// document. Services that can't use it ignore `documentText`.
+    func answer(question: String, about paper: Paper, documentText: String?, history: [ChatMessage]) async throws -> ChatReply
+}
+
+extension ChatService {
+    func answer(question: String, about paper: Paper, documentText: String?, history: [ChatMessage]) async throws -> ChatReply {
+        try await answer(question: question, about: paper, history: history)
+    }
 }
 
 enum ChatError: Error, Equatable, Sendable {

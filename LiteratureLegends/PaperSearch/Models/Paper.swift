@@ -30,6 +30,10 @@ struct Paper: Codable, Identifiable, Hashable, Sendable {
     var id: String { externalApiId }
 
     static let openAlexSource = "OpenAlex"
+    /// Placeholder record for a scanned document that matched no paper; only its text is known.
+    static let scanSource = "Scan"
+
+    var isScanOnly: Bool { externalApiSource == Paper.scanSource }
 
     init(
         externalApiId: String,

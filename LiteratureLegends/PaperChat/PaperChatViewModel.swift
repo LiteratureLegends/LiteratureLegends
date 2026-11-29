@@ -17,6 +17,8 @@ final class PaperChatViewModel {
     static let truncationNote = "\n\n_(Answer shortened to stay within the length limit.)_"
 
     let paper: Paper
+    /// OCR text of a scanned document, sent to the model as an extra source.
+    let documentText: String?
     var draft = ""
     private(set) var messages: [ChatMessage] = []
     private(set) var isSending = false
@@ -40,10 +42,12 @@ final class PaperChatViewModel {
         paper: Paper,
         service: any ChatService,
         limiter: DailyQuestionLimiter? = nil,
-        persistence: (any ChatPersisting)? = nil
+        persistence: (any ChatPersisting)? = nil,
+        documentText: String? = nil
     ) {
         let limiter = limiter ?? DailyQuestionLimiter()
         self.paper = paper
+        self.documentText = documentText
         self.service = service
         self.limiter = limiter
         self.persistence = persistence
@@ -69,8 +73,10 @@ final class PaperChatViewModel {
 
     /// "[1] Title (Year)" for the source footer.
     var sourceLabel: String {
-        if let year = paper.displayYear { return "[1] \(paper.title) (\(year))" }
-        return "[1] \(paper.title)"
+        if paper.isScanOnly { return "[1] Scanned document" }
+        let base = paper.displayYear.map { "[1] \(paper.title) (\($0))" } ?? "[1] \(paper.title)"
+        let hasScan = !(documentText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasScan ? base + "  [2] Scanned pages" : base
     }
 
     func preparePersistence() async {
@@ -108,7 +114,12 @@ final class PaperChatViewModel {
         await preparePersistence()
 
         do {
-            let reply = try await service.answer(question: question, about: paper, history: history)
+            let reply = try await service.answer(
+                question: question,
+                about: paper,
+                documentText: documentText,
+                history: history
+            )
             let assistantMessage = ChatMessage(
                 role: .assistant,
                 text: reply.text + (reply.isTruncated ? Self.truncationNote : "")

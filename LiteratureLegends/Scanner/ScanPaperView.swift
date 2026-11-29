@@ -152,6 +152,20 @@ struct ScanPaperView: View {
                 }
             }
             .card()
+
+            if !result.extractedText.isEmpty {
+                NavigationLink {
+                    PaperChatView(
+                        paper: ScanPaperViewModel.scanOnlyPaper(for: result),
+                        documentText: result.extractedText
+                    )
+                } label: {
+                    Label("Ask about this scan", systemImage: "sparkles")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
         }
 
         if !result.extractedText.isEmpty {

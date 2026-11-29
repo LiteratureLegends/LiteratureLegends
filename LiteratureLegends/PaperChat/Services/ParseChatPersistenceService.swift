@@ -15,6 +15,7 @@ actor ParseChatPersistenceService: ChatPersisting {
     private let sessionToken: @Sendable () -> String?
 
     private var conversationId: String?
+    private var conversationTitle: String?
     private var nextSequenceNumber = 0
 
     init(
@@ -72,7 +73,10 @@ actor ParseChatPersistenceService: ChatPersisting {
 
         try await saveMessage(userMessage, conversationId: conversationId)
         try await saveMessage(assistantMessage, conversationId: conversationId)
-        try await touchConversation(conversationId, title: paperTitle)
+
+        let title = conversationTitle ?? userMessage.text
+        try await touchConversation(conversationId, title: title)
+        conversationTitle = title
     }
 
     private func resolvePaperId() async throws -> String {

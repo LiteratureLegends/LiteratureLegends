@@ -21,14 +21,16 @@ struct PaperChatView: View {
     init(
         paper: Paper,
         service: any ChatService = GeminiChatService(),
-        persistence: (any ChatPersisting)? = nil
+        persistence: (any ChatPersisting)? = nil,
+        documentText: String? = nil
     ) {
         projectName = nil
         _viewModel = State(
             initialValue: PaperChatViewModel(
                 paper: paper,
                 service: service,
-                persistence: persistence
+                persistence: persistence,
+                documentText: documentText
             )
         )
     }
@@ -148,13 +150,24 @@ struct PaperChatView: View {
             Label("AI response", systemImage: "sparkles")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.tint)
-            Text("Ask a question about “\(viewModel.paper.title)”. Answers use only this paper's title, details, and abstract, and cite it as [1].")
+            Text(introText)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var introText: String {
+        let paper = viewModel.paper
+        if paper.isScanOnly {
+            return "Ask a question about this scanned document. Answers use only the text read from your scan (it may contain reading errors), and cite it as [1]."
+        }
+        if viewModel.documentText != nil {
+            return "Ask a question about “\(paper.title)”. Answers use this paper's details and abstract [1] and the text read from your scan [2]."
+        }
+        return "Ask a question about “\(paper.title)”. Answers use only this paper's title, details, and abstract, and cite it as [1]."
     }
 
     @ViewBuilder

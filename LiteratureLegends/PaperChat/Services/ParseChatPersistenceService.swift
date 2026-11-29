@@ -44,12 +44,12 @@ actor ParseChatPersistenceService: ChatPersisting {
     }
 
     func saveTurn(userMessage: ChatMessage, assistantMessage: ChatMessage, paperTitle: String) async throws {
-        try await prepare(paperTitle: paperTitle)
+        try await prepare(paperTitle: userMessage.text)
         guard let conversationId else { throw ProjectServiceError.unexpectedResponse }
 
         try await saveMessage(userMessage, conversationId: conversationId)
         try await saveMessage(assistantMessage, conversationId: conversationId)
-        try await touchConversation(conversationId, title: paperTitle)
+        try await touchConversation(conversationId)
         try await ParseProjectService(settings: settings, session: session, sessionToken: sessionToken)
             .touchProject(destination.project.id, ownerId: destination.project.ownerId)
     }
@@ -90,12 +90,12 @@ actor ParseChatPersistenceService: ChatPersisting {
         return response.objectId
     }
 
-    private func touchConversation(_ objectId: String, title: String) async throws {
+    private func touchConversation(_ objectId: String) async throws {
         let request = try makeRequest(
             className: "Conversation",
             method: "PUT",
             objectId: objectId,
-            body: ["title": title, "paperId": destination.paperId]
+            body: ["paperId": destination.paperId]
         )
         _ = try await perform(request, operation: "update Conversation")
     }

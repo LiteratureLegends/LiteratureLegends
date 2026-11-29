@@ -88,7 +88,7 @@ final class ScanPaperViewModel {
     }
 
     /// The DOI if the page has one, otherwise the first few text lines (usually the title).
-    static func suggestedQuery(for scan: ScanResult) -> String {
+    nonisolated static func suggestedQuery(for scan: ScanResult) -> String {
         if let doi = scan.detectedDOI {
             // The DOI pattern can swallow trailing punctuation from the sentence it sits in.
             return doi.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:)]}"))
@@ -98,5 +98,16 @@ final class ScanPaperViewModel {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.count > 2 }
         return String(lines.prefix(3).joined(separator: " ").prefix(160))
+    }
+
+    /// Stand-in record for chatting about a scan on its own (it needn't match any OpenAlex paper).
+    nonisolated static func scanOnlyPaper(for scan: ScanResult) -> Paper {
+        Paper(
+            externalApiId: "scan-\(UUID().uuidString)",
+            externalApiSource: Paper.scanSource,
+            title: scan.titleCandidate.map { String($0.prefix(120)) } ?? "Scanned document",
+            doi: scan.detectedDOI,
+            sourceUrl: ""
+        )
     }
 }
